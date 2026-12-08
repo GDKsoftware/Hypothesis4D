@@ -134,7 +134,7 @@ procedure TestNonZero([IntNonZero(-100, 100)] const Divisor: Integer);
 ### String Strategies
 
 #### `StringGen(MinLen, MaxLen)`
-Generates strings with arbitrary printable characters.
+Generates strings of printable ASCII characters (space up to `~`).
 
 ```delphi
 [ForAll(100)]
@@ -155,6 +155,38 @@ Generates strings containing only numeric digits (0-9).
 ```delphi
 [ForAll(100)]
 procedure TestNumericString([StringNumeric(5, 10)] const Code: string);
+```
+
+#### `StringAscii(MinLen, MaxLen)`
+Generates strings of printable ASCII characters, the same set as `StringGen`.
+
+```delphi
+[ForAll(100)]
+procedure TestAsciiString([StringAscii(1, 50)] const Text: string);
+```
+
+#### `StringUnicode(MinLen, MaxLen)`
+Generates strings with characters from Basic Latin, Latin-1 Supplement, Latin Extended-A and Greek.
+
+```delphi
+[ForAll(100)]
+procedure TestUnicodeString([StringUnicode(1, 50)] const Text: string);
+```
+
+#### `StringEmail`
+Generates email addresses such as `a1b.2c@example.com`.
+
+```delphi
+[ForAll(100)]
+procedure TestEmail([StringEmail] const Email: string);
+```
+
+#### `StringUrl(IncludeProtocol)`
+Generates URLs such as `https://example.com/docs`. Pass `False` to leave out the protocol; the default is `True`.
+
+```delphi
+[ForAll(100)]
+procedure TestUrl([StringUrl] const Url: string);
 ```
 
 ### Boolean Strategies
@@ -289,6 +321,8 @@ end;
 - `ArrayOfBooleans(MinCount, MaxCount)` - Arrays of Boolean
 - `ArrayOf(MinCount, MaxCount, ElementGenerator, ElementTypeInfo)` - Generic array generator
 
+`TStringCharSet` is declared in `Hypothesis.Generators.Strings`; add that unit to your uses clause when you pass a character set.
+
 ```delphi
 // Generate array of 3-7 strings, each 5-15 characters long
 THypothesis.ArrayOfStrings(3, 7, 5, 15, TStringCharSet.Alpha)
@@ -299,7 +333,7 @@ THypothesis.ArrayOfFloats(10, 20, -1.0, 1.0)
 
 #### List Helper Methods
 
-Lists use Spring4D's `IList<T>` interface:
+Lists use Spring4D's `IList<T>` interface from `Spring.Collections`:
 
 - `ListOfIntegers(MinCount, MaxCount, MinValue, MaxValue, ExcludeZero)` - Lists of Int64
 - `ListOfStrings(MinCount, MaxCount, MinLen, MaxLen, CharSet)` - Lists of strings
@@ -324,7 +358,7 @@ end;
 
 #### Dictionary Helper Methods
 
-Dictionaries use Spring4D's `IDictionary<K,V>` interface:
+Dictionaries use Spring4D's `IDictionary<K,V>` interface from `Spring.Collections`:
 
 - `DictIntegerToString(MinCount, MaxCount, KeyMin, KeyMax, ValueMinLen, ValueMaxLen, ValueCharSet)` - Int64 → string
 - `DictStringToInteger(MinCount, MaxCount, KeyMinLen, KeyMaxLen, KeyCharSet, ValueMin, ValueMax)` - string → Int64
@@ -378,6 +412,9 @@ Property tests can accept multiple parameters with different strategies.
 [ForAll(100)]
 procedure TestAddition([IntRange(-1000, 1000)] const A: Integer;
                        [IntRange(-1000, 1000)] const B: Integer);
+
+// Implementation
+procedure TMyTests.TestAddition(const A: Integer; const B: Integer);
 begin
   const Sum = Int64(A) + Int64(B);
   Assert.AreEqual(Sum, Int64(B) + Int64(A), 'Addition should be commutative');
@@ -399,12 +436,12 @@ procedure TTests.RunTestComplexScenario;
 begin
   THypothesis.Run(Self, 'TestComplexScenario', [
     THypothesis.ArrayOfIntegers(5, 10, 1, 100),
-    THypothesis.StringAlpha(3, 20)  // Note: StringAlpha not yet implemented as helper
+    TStringGenerator.Create(3, 20, TStringCharSet.Alpha)
   ], 50);
 end;
 ```
 
-**Note**: Currently, only collection helpers are available. String and other type helpers are planned for future versions.
+`THypothesis` only has helper methods for collections. For other values, create the generator directly, like `TStringGenerator` from `Hypothesis.Generators.Strings` above.
 
 ## How Shrinking Works
 
@@ -451,11 +488,29 @@ The project includes two types of examples:
 - Consistency checks
 
 ### Framework Tests
-[Delphi.Source/tests/Hypothesis.Core.Tests.pas](Delphi.Source/tests/Hypothesis.Core.Tests.pas) - Comprehensive test suite including:
-- Integer properties (reverse, addition, absolute value)
-- String properties (reverse, concatenation, uppercase)
-- Strategy validation (positive, negative, non-zero, alpha, numeric)
+[Delphi.Source/src/Hypothesis.Core.Tests.pas](Delphi.Source/src/Hypothesis.Core.Tests.pas) - Property tests for the attribute strategies:
+- Integer properties (sign, addition, absolute value) and the positive, negative and non-zero strategies
+- Boolean, float and date/time properties
+- String properties (reverse, concatenation, uppercase) and the alpha, numeric, ASCII, Unicode, email, URL and regex strategies
 - Combined integer and string properties
+
+Each generator has its own tests next to it in [Delphi.Source/src](Delphi.Source/src), in `Hypothesis.Generators.*.Tests.pas`.
+
+## Building and running the tests
+
+The test project is [Delphi.Source/tests/Hypothesis4D.UnitTests.dproj](Delphi.Source/tests/Hypothesis4D.UnitTests.dproj), for Win32, Win64 and Linux64. It runs the framework tests and the example tests.
+
+The project has no path to Spring4D. It finds Spring4D through the Delphi library path, like your own projects do. Spring4D's `Build.exe`, GetIt and Delphinus all add it there. If you compiled Spring4D yourself, add its `Library\<Delphi version>\<platform>\Release` folder to the library path for each platform (Tools > Options > Language > Delphi > Library). MSBuild reads the same library path, so a command-line build needs no extra settings.
+
+On Windows, run `build.bat` from the repository root. It builds the tests for Win32 and Win64, runs them and ends with a non-zero exit code when a build or a test fails. It uses Delphi 13; set `RSVARS` to the `rsvars.bat` of another Delphi version to use that one.
+
+For Linux64 you need the Linux SDK in the IDE. Build from a RAD Studio Command Prompt:
+
+```bat
+msbuild Delphi.Source\tests\Hypothesis4D.UnitTests.dproj /t:Build /p:Config=Debug /p:Platform=Linux64
+```
+
+Then run `Delphi.Source/tests/Linux64/Debug/Hypothesis4D.UnitTests` on Linux or in WSL.
 
 ## Architecture
 
@@ -466,6 +521,10 @@ The library consists of the following main components:
    - `Hypothesis.Generators.Interfaces`: Base interface for all generators
    - `Hypothesis.Generators.Integers`: Integer value generation and shrinking
    - `Hypothesis.Generators.Strings`: String value generation and shrinking
+   - `Hypothesis.Generators.Booleans`: Boolean value generation and shrinking
+   - `Hypothesis.Generators.Floats`: Float value generation and shrinking
+   - `Hypothesis.Generators.DateTimes`: Date, datetime and time value generation and shrinking
+   - `Hypothesis.Generators.Collections`: Array, list and dictionary generation and shrinking
    - `Hypothesis.Generators.Factory`: Creates appropriate generators from attributes
 3. **Hypothesis.Core**: Test runner with RTTI-based parameter inspection and shrinking orchestration
 4. **Hypothesis.Runner**: DUnitX framework integration helper (`THypothesis.Run`)
