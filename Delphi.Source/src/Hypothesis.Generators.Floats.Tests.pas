@@ -51,6 +51,16 @@ type
 
     [Test]
     procedure TestShrinkInfinityToFinite;
+
+    [Test]
+    [TestCase('Full Double range', '-1.7976931348623157E308;1.7976931348623157E308', ';')]
+    [TestCase('Positive to max', '1E-10;1.7976931348623157E308', ';')]
+    [TestCase('Min to negative', '-1.7976931348623157E308;-1E-10', ';')]
+    [TestCase('Single value', '2.5;2.5', ';')]
+    procedure GenerateValue_WideRange_ReturnsFiniteValuesInRange(const Min: Double; const Max: Double);
+
+    [Test]
+    procedure Create_MinAboveMax_RaisesArgumentOutOfRange;
   end;
 
 implementation
@@ -279,6 +289,30 @@ begin
 
   Assert.IsTrue(Shrinks.Count > 0, 'Infinity should shrink to finite values');
   Assert.IsFalse(IsInfinite(Shrinks[0].AsExtended), 'First shrink candidate should be finite');
+end;
+
+procedure TFloatGeneratorTests.GenerateValue_WideRange_ReturnsFiniteValuesInRange(const Min: Double; const Max: Double);
+begin
+  const Generator: IValueGenerator = TFloatGenerator.Create(Min, Max);
+
+  for var Iteration := 1 to 1000 do
+  begin
+    const Generated = Generator.GenerateValue;
+
+    const Value: Double = Generated.AsExtended;
+    const IsInRange = ((not IsNan(Value)) and (Value >= Min) and (Value <= Max));
+    Assert.IsTrue(IsInRange, Format('Value %g is not a finite value in [%g, %g]', [Value, Min, Max]));
+  end;
+end;
+
+procedure TFloatGeneratorTests.Create_MinAboveMax_RaisesArgumentOutOfRange;
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      TFloatGenerator.Create(1.0, -1.0);
+    end,
+    EArgumentOutOfRangeException);
 end;
 
 end.

@@ -164,7 +164,7 @@ type
     procedure RunTestRecentDatesAreRecent;
 
     [ForAll(100)]
-    procedure TestRecentDatesAreRecent([DateRecent(30)] const Date: TDate);
+    procedure TestRecentDatesAreRecent([DateRecent(30)] const RecentDate: TDate);
   end;
 
   [TestFixture]
@@ -628,16 +628,13 @@ begin
                 Format('Reconstructed datetime should match original within %g', [Epsilon]));
 end;
 
-procedure TDateTimePropertyTests.TestRecentDatesAreRecent(const Date: TDate);
-var
-  Today: TDate;
-  DaysDiff: Integer;
+procedure TDateTimePropertyTests.TestRecentDatesAreRecent(const RecentDate: TDate);
 begin
-  Today := Date;
-  DaysDiff := DaysBetween(Date, Today);
+  const Today = Date;
+  const IsWithinLastThirtyDays = ((RecentDate >= Today - 30) and (RecentDate <= Today));
 
-  Assert.IsTrue(DaysDiff <= 30,
-                Format('Recent date should be within 30 days, got %d days', [DaysDiff]));
+  Assert.IsTrue(IsWithinLastThirtyDays,
+                Format('%s is not within the 30 days up to %s', [DateToStr(RecentDate), DateToStr(Today)]));
 end;
 
 procedure TIntegerPropertyTests.RunTestReversePreservesSign;

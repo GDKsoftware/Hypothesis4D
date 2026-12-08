@@ -5,6 +5,7 @@ interface
 uses
   DUnitX.TestFramework,
   System.Rtti,
+  System.TypInfo,
   Spring.Collections,
   Hypothesis.Generators.Interfaces,
   Hypothesis.Generators.Booleans;

@@ -109,6 +109,11 @@
         <DCCReference Include="..\src\Hypothesis.Generators.Collections.pas"/>
         <DCCReference Include="..\src\Hypothesis.Generators.Strings.Tests.pas"/>
         <DCCReference Include="..\src\Hypothesis.Generators.Collections.Tests.pas"/>
+        <DCCReference Include="..\src\Hypothesis.Generators.Regex.pas"/>
+        <DCCReference Include="..\src\Hypothesis.Generators.Regex.Nodes.pas"/>
+        <DCCReference Include="..\src\Hypothesis.Generators.Regex.Parser.pas"/>
+        <DCCReference Include="..\src\Hypothesis.Generators.Integers.Tests.pas"/>
+        <DCCReference Include="..\src\Hypothesis.Generators.Factory.Tests.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

@@ -14,18 +14,26 @@ type
   /// Generator for TDateTime and TDate values.
   /// </summary>
   /// <remarks>
-  /// Generates random dates and datetimes within specified year range.
+  /// Generates random dates and datetimes within a year range or a date range.
   /// Shrinking behavior: Dates shrink towards year 2000, January 1st, midnight.
   /// </remarks>
   TDateTimeGenerator = class(TInterfacedObject, IValueGenerator)
   private
-    FMinYear: Word;
-    FMaxYear: Word;
+    FMinDate: TDate;
+    FMaxDate: TDate;
     FIncludeTime: Boolean;
 
-    function IsValidDate(Year, Month, Day: Word): Boolean;
+    procedure GuardDates;
+    function GenerateTime: TTime;
+    procedure AddDateShrinks(const Candidates: IList<TValue>; const DateTime: TDateTime);
+    procedure AddTimeShrinks(const Candidates: IList<TValue>; const DateTime: TDateTime);
+    function ShrinkTarget: TDate;
+    procedure AddDateCandidate(const Candidates: IList<TValue>; const Year: Word; const Month: Word; const Day: Word;
+                               const TimePart: TDateTime);
+    procedure AddCandidate(const Candidates: IList<TValue>; const Candidate: TDateTime);
   public
     constructor Create(const MinYear: Word; const MaxYear: Word; const IncludeTime: Boolean);
+    constructor CreateForDates(const MinDate: TDate; const MaxDate: TDate; const IncludeTime: Boolean);
 
     /// <summary>
     /// Generates a random date or datetime value.
@@ -60,129 +68,137 @@ type
 
 implementation
 
+uses
+  System.Math;
+
+const
+  PreferredYear = 2000;
+
+resourcestring
+  DatesReversed = 'Date range is reversed: MinDate (%s) is after MaxDate (%s)';
+
 { TDateTimeGenerator }
 
 constructor TDateTimeGenerator.Create(const MinYear: Word; const MaxYear: Word;
                                        const IncludeTime: Boolean);
 begin
-  inherited Create;
-  FMinYear := MinYear;
-  FMaxYear := MaxYear;
-  FIncludeTime := IncludeTime;
+  CreateForDates(EncodeDate(MinYear, 1, 1), EncodeDate(MaxYear, 12, 31), IncludeTime);
 end;
 
-function TDateTimeGenerator.IsValidDate(Year, Month, Day: Word): Boolean;
+constructor TDateTimeGenerator.CreateForDates(const MinDate: TDate; const MaxDate: TDate;
+                                              const IncludeTime: Boolean);
 begin
-  try
-    EncodeDate(Year, Month, Day);
-    Result := True;
-  except
-    Result := False;
-  end;
+  inherited Create;
+  FMinDate := Trunc(MinDate);
+  FMaxDate := Trunc(MaxDate);
+  FIncludeTime := IncludeTime;
+  GuardDates;
+end;
+
+procedure TDateTimeGenerator.GuardDates;
+begin
+  const IsReversed = (FMinDate > FMaxDate);
+  if IsReversed then
+    raise EArgumentOutOfRangeException.CreateFmt(DatesReversed, [DateToStr(FMinDate), DateToStr(FMaxDate)]);
 end;
 
 function TDateTimeGenerator.GenerateValue: TValue;
-var
-  Year, Month, Day: Word;
-  Hour, Min, Sec, MSec: Word;
-  DatePart, TimePart: TDateTime;
 begin
-  // Generate valid date
-  repeat
-    Year := FMinYear + Random(FMaxYear - FMinYear + 1);
-    Month := 1 + Random(12);
-    Day := 1 + Random(31);
-  until IsValidDate(Year, Month, Day);
-
-  DatePart := EncodeDate(Year, Month, Day);
+  const DayCount = Trunc(FMaxDate) - Trunc(FMinDate) + 1;
+  const DatePart: TDate = FMinDate + Random(DayCount);
 
   if FIncludeTime then
-  begin
-    Hour := Random(24);
-    Min := Random(60);
-    Sec := Random(60);
-    MSec := Random(1000);
-    TimePart := EncodeTime(Hour, Min, Sec, MSec);
-    Result := TValue.From<TDateTime>(DatePart + TimePart);
-  end
-  else
-    Result := TValue.From<TDate>(DatePart);
+    Exit(TValue.From<TDateTime>(DatePart + GenerateTime));
+
+  Result := TValue.From<TDate>(DatePart);
+end;
+
+function TDateTimeGenerator.GenerateTime: TTime;
+begin
+  Result := EncodeTime(Random(24), Random(60), Random(60), Random(1000));
 end;
 
 function TDateTimeGenerator.Shrink(const Value: TValue): IList<TValue>;
-var
-  DateTime: TDateTime;
-  Year, Month, Day: Word;
-  Hour, Min, Sec, MSec: Word;
-  Candidates: IList<TValue>;
-  Target2000: TDateTime;
 begin
-  Candidates := TCollections.CreateList<TValue>;
-  DateTime := Value.AsExtended;
+  Result := TCollections.CreateList<TValue>;
+  const DateTime: TDateTime = Value.AsExtended;
 
+  AddDateShrinks(Result, DateTime);
+  if FIncludeTime then
+    AddTimeShrinks(Result, DateTime);
+end;
+
+procedure TDateTimeGenerator.AddDateShrinks(const Candidates: IList<TValue>; const DateTime: TDateTime);
+begin
+  const TimePart: TDateTime = Frac(DateTime);
+  var Year, Month, Day: Word;
   DecodeDate(DateTime, Year, Month, Day);
 
-  // Target: Year 2000, Jan 1
-  if Year <> 2000 then
-  begin
-    if IsValidDate(2000, 1, 1) and (2000 >= FMinYear) and (2000 <= FMaxYear) then
-    begin
-      Target2000 := EncodeDate(2000, 1, 1);
-      if FIncludeTime then
-        Target2000 := Target2000 + 0.0; // Midnight
-      Candidates.Add(TValue.From<TDateTime>(Target2000));
-    end;
-  end;
+  const Target = ShrinkTarget;
+  const IsAtTarget = (Trunc(DateTime) = Trunc(Target));
+  if not IsAtTarget then
+    AddCandidate(Candidates, Target);
 
-  // Shrink towards first of month
-  if Day > 1 then
-  begin
-    if IsValidDate(Year, Month, 1) then
-      Candidates.Add(TValue.From<TDateTime>(EncodeDate(Year, Month, 1) + Frac(DateTime)));
-  end;
+  const IsAfterFirstOfMonth = (Day > 1);
+  if IsAfterFirstOfMonth then
+    AddDateCandidate(Candidates, Year, Month, 1, TimePart);
 
-  // Shrink towards January
-  if Month > 1 then
-  begin
-    if IsValidDate(Year, 1, Day) then
-      Candidates.Add(TValue.From<TDateTime>(EncodeDate(Year, 1, Day) + Frac(DateTime)));
-  end;
+  const IsAfterJanuary = (Month > 1);
+  if IsAfterJanuary then
+    AddDateCandidate(Candidates, Year, 1, Day, TimePart);
 
-  // Shrink year towards 2000
-  if Year > 2000 then
-  begin
-    if IsValidDate(Year - 1, Month, Day) and ((Year - 1) >= FMinYear) then
-      Candidates.Add(TValue.From<TDateTime>(EncodeDate(Year - 1, Month, Day) + Frac(DateTime)));
-  end
-  else if Year < 2000 then
-  begin
-    if IsValidDate(Year + 1, Month, Day) and ((Year + 1) <= FMaxYear) then
-      Candidates.Add(TValue.From<TDateTime>(EncodeDate(Year + 1, Month, Day) + Frac(DateTime)));
-  end;
+  const TargetYear = YearOf(Target);
+  const IsAfterTargetYear = (Year > TargetYear);
+  const IsBeforeTargetYear = (Year < TargetYear);
+  if IsAfterTargetYear then
+    AddDateCandidate(Candidates, Year - 1, Month, Day, TimePart)
+  else if IsBeforeTargetYear then
+    AddDateCandidate(Candidates, Year + 1, Month, Day, TimePart);
+end;
 
-  // If including time, shrink time towards midnight
-  if FIncludeTime then
-  begin
-    DecodeTime(DateTime, Hour, Min, Sec, MSec);
+procedure TDateTimeGenerator.AddTimeShrinks(const Candidates: IList<TValue>; const DateTime: TDateTime);
+begin
+  var Hour, Minute, Second, Millisecond: Word;
+  DecodeTime(DateTime, Hour, Minute, Second, Millisecond);
+  const DatePart: TDateTime = Int(DateTime);
 
-    // Try midnight
-    if (Hour <> 0) or (Min <> 0) or (Sec <> 0) or (MSec <> 0) then
-      Candidates.Add(TValue.From<TDateTime>(Int(DateTime))); // Remove time part
+  const IsMidnight = ((Hour = 0) and (Minute = 0) and (Second = 0) and (Millisecond = 0));
+  if not IsMidnight then
+    AddCandidate(Candidates, DatePart);
 
-    // Shrink milliseconds
-    if MSec > 0 then
-      Candidates.Add(TValue.From<TDateTime>(Int(DateTime) + EncodeTime(Hour, Min, Sec, 0)));
+  const HasMilliseconds = (Millisecond > 0);
+  if HasMilliseconds then
+    AddCandidate(Candidates, DatePart + EncodeTime(Hour, Minute, Second, 0));
 
-    // Shrink seconds
-    if Sec > 0 then
-      Candidates.Add(TValue.From<TDateTime>(Int(DateTime) + EncodeTime(Hour, Min, 0, 0)));
+  const HasSeconds = (Second > 0);
+  if HasSeconds then
+    AddCandidate(Candidates, DatePart + EncodeTime(Hour, Minute, 0, 0));
 
-    // Shrink minutes
-    if Min > 0 then
-      Candidates.Add(TValue.From<TDateTime>(Int(DateTime) + EncodeTime(Hour, 0, 0, 0)));
-  end;
+  const HasMinutes = (Minute > 0);
+  if HasMinutes then
+    AddCandidate(Candidates, DatePart + EncodeTime(Hour, 0, 0, 0));
+end;
 
-  Result := Candidates;
+function TDateTimeGenerator.ShrinkTarget: TDate;
+begin
+  const PreferredDate: TDate = EncodeDate(PreferredYear, 1, 1);
+  Result := EnsureRange(PreferredDate, FMinDate, FMaxDate);
+end;
+
+procedure TDateTimeGenerator.AddDateCandidate(const Candidates: IList<TValue>; const Year: Word; const Month: Word; const Day: Word;
+                                              const TimePart: TDateTime);
+begin
+  const IsExistingDate = IsValidDate(Year, Month, Day);
+  if IsExistingDate then
+    AddCandidate(Candidates, EncodeDate(Year, Month, Day) + TimePart);
+end;
+
+procedure TDateTimeGenerator.AddCandidate(const Candidates: IList<TValue>; const Candidate: TDateTime);
+begin
+  const CandidateDate = Trunc(Candidate);
+  const IsInRange = ((CandidateDate >= FMinDate) and (CandidateDate <= FMaxDate));
+  if IsInRange then
+    Candidates.Add(TValue.From<TDateTime>(Candidate));
 end;
 
 { TTimeGenerator }

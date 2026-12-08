@@ -148,36 +148,16 @@ begin
 end;
 
 function TPropertyTestRunner.ExtractParameterAttributes(const Method: TRttiMethod): IList<TParameterInfo>;
-var
-  Params: TArray<TRttiParameter>;
-  Param: TRttiParameter;
-  Attr: TCustomAttribute;
-  Info: TParameterInfo;
-  StrategyAttr: TStrategyAttribute;
 begin
   Result := TCollections.CreateList<TParameterInfo>;
-  Params := Method.GetParameters;
+  const Params = Method.GetParameters;
 
-  for Param in Params do
+  for var Param in Params do
   begin
-    StrategyAttr := nil;
-
-    for Attr in Param.GetAttributes do
-    begin
-      if Attr is TStrategyAttribute then
-      begin
-        StrategyAttr := TStrategyAttribute(Attr);
-        Break;
-      end;
-    end;
-
-    if StrategyAttr = nil then
-      raise EInvalidPropertyTest.CreateFmt('Parameter %s has no strategy attribute', [Param.Name]);
-
+    var Info: TParameterInfo;
     Info.ParamName := Param.Name;
     Info.ParamType := Param.ParamType;
-    Info.Generator := TGeneratorFactory.CreateFromAttribute(StrategyAttr);
-
+    Info.Generator := TGeneratorFactory.CreateFromParameter(Param);
     Result.Add(Info);
   end;
 end;

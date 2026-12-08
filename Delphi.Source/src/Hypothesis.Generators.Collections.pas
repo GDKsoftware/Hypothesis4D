@@ -5,18 +5,65 @@ interface
 uses
   System.SysUtils,
   System.Rtti,
-  System.Generics.Collections,
+  System.TypInfo,
   Spring.Collections,
-  Hypothesis.Generators.Interfaces,
-  System.TypInfo;
+  Hypothesis.Generators.Interfaces;
 
 type
-  TArrayGenerator = class(TInterfacedObject, IValueGenerator)
+  TDictionaryEntry = TPair<TValue, TValue>;
+
+  TCollectionGenerator = class abstract(TInterfacedObject)
   private
     FMinCount: Integer;
     FMaxCount: Integer;
+
+    procedure GuardCounts;
+
+  protected
+    class function UnsupportedElementType(const ElementTypeInfo: PTypeInfo): ENotSupportedException;
+
+    function RandomCount: Integer;
+    function GenerateElements(const ElementGenerator: IValueGenerator): IList<TValue>;
+    function ShrinkElements(const Elements: IList<TValue>; const ElementGenerator: IValueGenerator): IList<IList<TValue>>;
+    function ShorterLists<T>(const Items: IList<T>): IList<IList<T>>;
+    function Prefix<T>(const Items: IList<T>; const Count: Integer): IList<T>;
+    function ReplacedElementLists(const Elements: IList<TValue>; const ElementGenerator: IValueGenerator): IList<IList<TValue>>;
+
+    property MinCount: Integer read FMinCount;
+
+  public
+    constructor Create(const MinCount: Integer; const MaxCount: Integer);
+  end;
+
+  TArrayGenerator = class(TCollectionGenerator, IValueGenerator)
+  private
+    FElementGenerator: IValueGenerator;
+    FArrayTypeInfo: PTypeInfo;
+
+    class function ArrayTypeFor(const ElementTypeInfo: PTypeInfo): PTypeInfo;
+
+    function ToArrayValue(const Elements: IList<TValue>): TValue;
+    function ElementsOf(const Value: TValue): IList<TValue>;
+
+  public
+    constructor Create(const MinCount: Integer; const MaxCount: Integer;
+                       const ElementGenerator: IValueGenerator;
+                       const ElementTypeInfo: PTypeInfo);
+    constructor CreateForArrayType(const MinCount: Integer; const MaxCount: Integer;
+                                   const ArrayTypeInfo: PTypeInfo;
+                                   const ElementGenerator: IValueGenerator);
+
+    function GenerateValue: TValue;
+    function Shrink(const Value: TValue): IList<TValue>;
+  end;
+
+  TListGenerator = class(TCollectionGenerator, IValueGenerator)
+  private
     FElementGenerator: IValueGenerator;
     FElementTypeInfo: PTypeInfo;
+
+    function ToListValue(const Elements: IList<TValue>): TValue;
+    function ElementsOf(const Value: TValue): IList<TValue>;
 
   public
     constructor Create(const MinCount: Integer; const MaxCount: Integer;
@@ -27,30 +74,21 @@ type
     function Shrink(const Value: TValue): IList<TValue>;
   end;
 
-  TListGenerator = class(TInterfacedObject, IValueGenerator)
+  TDictionaryGenerator = class(TCollectionGenerator, IValueGenerator)
   private
-    FMinCount: Integer;
-    FMaxCount: Integer;
-    FElementGenerator: IValueGenerator;
-    FElementTypeInfo: PTypeInfo;
-
-  public
-    constructor Create(const MinCount: Integer; const MaxCount: Integer;
-                       const ElementGenerator: IValueGenerator;
-                       const ElementTypeInfo: PTypeInfo);
-
-    function GenerateValue: TValue;
-    function Shrink(const Value: TValue): IList<TValue>;
-  end;
-
-  TDictionaryGenerator = class(TInterfacedObject, IValueGenerator)
-  private
-    FMinCount: Integer;
-    FMaxCount: Integer;
     FKeyGenerator: IValueGenerator;
     FValueGenerator: IValueGenerator;
     FKeyTypeInfo: PTypeInfo;
     FValueTypeInfo: PTypeInfo;
+
+    class function ContainsKey(const Entries: IList<TDictionaryEntry>; const Key: TValue): Boolean;
+
+    function GenerateEntries: IList<TDictionaryEntry>;
+    procedure AddKeyShrinks(const Candidates: IList<TValue>; const Entries: IList<TDictionaryEntry>; const Index: Integer);
+    procedure AddValueShrinks(const Candidates: IList<TValue>; const Entries: IList<TDictionaryEntry>; const Index: Integer);
+    function ToDictionaryValue(const Entries: IList<TDictionaryEntry>): TValue;
+    function EntriesOf(const Value: TValue): IList<TDictionaryEntry>;
+    function UnsupportedCombination: ENotSupportedException;
 
   public
     constructor Create(const MinCount: Integer; const MaxCount: Integer;
@@ -65,112 +103,175 @@ type
 
 implementation
 
+uses
+  Spring;
+
+const
+  IntegerKinds = [tkInteger, tkInt64];
+  StringKinds = [tkUString, tkString, tkWString, tkLString];
+  MaxDuplicateKeysInARow = 100;
+
+resourcestring
+  InvalidCounts = 'Collection size range is invalid: MinCount (%d) must be at least 0 and at most MaxCount (%d)';
+  UnsupportedElementTypeMessage = 'Unsupported element type for collection generation: %s';
+  UnsupportedDictionaryTypes = 'Unsupported type combination for dictionary generation: key %s, value %s';
+  NotEnoughUniqueKeys = 'The key generator produced only %d unique keys before %d duplicates in a row; ' +
+                         'the dictionary needs at least MinCount (%d) entries';
+
+{ TCollectionGenerator }
+
+class function TCollectionGenerator.UnsupportedElementType(const ElementTypeInfo: PTypeInfo): ENotSupportedException;
+begin
+  const TypeName = GetTypeName(ElementTypeInfo);
+  Result := ENotSupportedException.CreateFmt(UnsupportedElementTypeMessage, [TypeName]);
+end;
+
+constructor TCollectionGenerator.Create(const MinCount: Integer; const MaxCount: Integer);
+begin
+  inherited Create;
+  FMinCount := MinCount;
+  FMaxCount := MaxCount;
+  GuardCounts;
+end;
+
+procedure TCollectionGenerator.GuardCounts;
+begin
+  const IsValid = ((FMinCount >= 0) and (FMinCount <= FMaxCount));
+  if not IsValid then
+    raise EArgumentOutOfRangeException.CreateFmt(InvalidCounts, [FMinCount, FMaxCount]);
+end;
+
+function TCollectionGenerator.RandomCount: Integer;
+begin
+  Result := FMinCount + Random(FMaxCount - FMinCount + 1);
+end;
+
+function TCollectionGenerator.GenerateElements(const ElementGenerator: IValueGenerator): IList<TValue>;
+begin
+  Result := TCollections.CreateList<TValue>;
+  for var Iteration := 1 to RandomCount do
+  begin
+    const Element = ElementGenerator.GenerateValue;
+    Result.Add(Element);
+  end;
+end;
+
+function TCollectionGenerator.ShrinkElements(const Elements: IList<TValue>; const ElementGenerator: IValueGenerator): IList<IList<TValue>>;
+begin
+  Result := ShorterLists<TValue>(Elements);
+  const Replaced = ReplacedElementLists(Elements, ElementGenerator);
+  Result.AddRange(Replaced);
+end;
+
+function TCollectionGenerator.ShorterLists<T>(const Items: IList<T>): IList<IList<T>>;
+begin
+  Result := TCollections.CreateList<IList<T>>;
+  const CanRemove = (Items.Count > FMinCount);
+  if not CanRemove then
+    Exit;
+
+  Result.Add(Prefix<T>(Items, FMinCount));
+
+  const HalfCount = (Items.Count + FMinCount) div 2;
+  const IsHalfBetween = ((HalfCount > FMinCount) and (HalfCount < Items.Count));
+  if IsHalfBetween then
+    Result.Add(Prefix<T>(Items, HalfCount));
+
+  for var Index := 0 to Items.Count - 1 do
+  begin
+    const Shorter = TCollections.CreateList<T>(Items);
+    Shorter.Delete(Index);
+    Result.Add(Shorter);
+  end;
+end;
+
+function TCollectionGenerator.Prefix<T>(const Items: IList<T>; const Count: Integer): IList<T>;
+begin
+  const FirstItems = Items.Take(Count);
+  Result := TCollections.CreateList<T>(FirstItems);
+end;
+
+function TCollectionGenerator.ReplacedElementLists(const Elements: IList<TValue>; const ElementGenerator: IValueGenerator): IList<IList<TValue>>;
+begin
+  Result := TCollections.CreateList<IList<TValue>>;
+  for var Index := 0 to Elements.Count - 1 do
+  begin
+    const Candidates = ElementGenerator.Shrink(Elements[Index]);
+    for var Candidate in Candidates do
+    begin
+      const Replaced = TCollections.CreateList<TValue>(Elements);
+      Replaced[Index] := Candidate;
+      Result.Add(Replaced);
+    end;
+  end;
+end;
+
 { TArrayGenerator }
+
+class function TArrayGenerator.ArrayTypeFor(const ElementTypeInfo: PTypeInfo): PTypeInfo;
+begin
+  const IsBoolean = (ElementTypeInfo = TypeInfo(Boolean));
+  if IsBoolean then
+    Exit(TypeInfo(TArray<Boolean>));
+
+  case ElementTypeInfo.Kind of
+    tkInteger, tkInt64                        : Result := TypeInfo(TArray<Int64>);
+    tkUString, tkString, tkWString, tkLString : Result := TypeInfo(TArray<string>);
+    tkFloat                                   : Result := TypeInfo(TArray<Double>);
+  else
+    raise UnsupportedElementType(ElementTypeInfo);
+  end;
+end;
 
 constructor TArrayGenerator.Create(const MinCount: Integer; const MaxCount: Integer;
                                    const ElementGenerator: IValueGenerator;
                                    const ElementTypeInfo: PTypeInfo);
 begin
-  inherited Create;
-  FMinCount := MinCount;
-  FMaxCount := MaxCount;
+  const ArrayTypeInfo = ArrayTypeFor(ElementTypeInfo);
+  CreateForArrayType(MinCount, MaxCount, ArrayTypeInfo, ElementGenerator);
+end;
+
+constructor TArrayGenerator.CreateForArrayType(const MinCount: Integer; const MaxCount: Integer;
+                                               const ArrayTypeInfo: PTypeInfo;
+                                               const ElementGenerator: IValueGenerator);
+begin
+  inherited Create(MinCount, MaxCount);
   FElementGenerator := ElementGenerator;
-  FElementTypeInfo := ElementTypeInfo;
+  FArrayTypeInfo := ArrayTypeInfo;
 end;
 
 function TArrayGenerator.GenerateValue: TValue;
-var
-  Count: Integer;
-  I: Integer;
-  ArrayValue: TValue;
-  Elements: array of TValue;
 begin
-  Count := FMinCount + Random(FMaxCount - FMinCount + 1);
-  SetLength(Elements, Count);
-
-  for I := 0 to Count - 1 do
-    Elements[I] := FElementGenerator.GenerateValue;
-
-  // Create dynamic array TValue
-  // Note: This is a simplified implementation. Full generic array support
-  // requires more complex RTTI manipulation based on FElementTypeInfo
-  case FElementTypeInfo.Kind of
-    tkInteger, tkInt64:
-      begin
-        var IntArray: TArray<Int64>;
-        SetLength(IntArray, Count);
-        for I := 0 to Count - 1 do
-          IntArray[I] := Elements[I].AsInt64;
-        Result := TValue.From<TArray<Int64>>(IntArray);
-      end;
-
-    tkUString, tkString, tkWString, tkLString:
-      begin
-        var StrArray: TArray<string>;
-        SetLength(StrArray, Count);
-        for I := 0 to Count - 1 do
-          StrArray[I] := Elements[I].AsString;
-        Result := TValue.From<TArray<string>>(StrArray);
-      end;
-
-    tkFloat:
-      begin
-        var FloatArray: TArray<Double>;
-        SetLength(FloatArray, Count);
-        for I := 0 to Count - 1 do
-          FloatArray[I] := Elements[I].AsExtended;
-        Result := TValue.From<TArray<Double>>(FloatArray);
-      end;
-
-    tkEnumeration:
-      begin
-        if FElementTypeInfo = TypeInfo(Boolean) then
-        begin
-          var BoolArray: TArray<Boolean>;
-          SetLength(BoolArray, Count);
-          for I := 0 to Count - 1 do
-            BoolArray[I] := Elements[I].AsBoolean;
-          Result := TValue.From<TArray<Boolean>>(BoolArray);
-        end
-        else
-          raise Exception.Create('Unsupported enumeration type for array generation');
-      end;
-  else
-    raise Exception.CreateFmt('Unsupported type kind for array generation: %d', [Ord(FElementTypeInfo.Kind)]);
-  end;
+  const Elements = GenerateElements(FElementGenerator);
+  Result := ToArrayValue(Elements);
 end;
 
 function TArrayGenerator.Shrink(const Value: TValue): IList<TValue>;
-var
-  Candidates: IList<TValue>;
-  ArrayLen: Integer;
-  HalfLen: Integer;
 begin
-  Candidates := TCollections.CreateList<TValue>;
-
-  // Get array length using RTTI
-  ArrayLen := Value.GetArrayLength;
-
-  if ArrayLen <= FMinCount then
-    Exit(Candidates);
-
-  // Try shorter arrays
-  if ArrayLen > FMinCount then
+  Result := TCollections.CreateList<TValue>;
+  const Elements = ElementsOf(Value);
+  const Candidates = ShrinkElements(Elements, FElementGenerator);
+  for var Candidate in Candidates do
   begin
-    // Shrink to minimum length
-    // Note: Simplified - full implementation would create actual shortened arrays
+    const ArrayValue = ToArrayValue(Candidate);
+    Result.Add(ArrayValue);
   end;
+end;
 
-  HalfLen := (ArrayLen + FMinCount) div 2;
-  if (HalfLen > FMinCount) and (HalfLen < ArrayLen) then
+function TArrayGenerator.ToArrayValue(const Elements: IList<TValue>): TValue;
+begin
+  const ElementArray = Elements.ToArray;
+  Result := TValue.FromArray(FArrayTypeInfo, ElementArray);
+end;
+
+function TArrayGenerator.ElementsOf(const Value: TValue): IList<TValue>;
+begin
+  Result := TCollections.CreateList<TValue>;
+  for var Index := 0 to Value.GetArrayLength - 1 do
   begin
-    // Shrink to half length
+    const Element = Value.GetArrayElement(Index);
+    Result.Add(Element);
   end;
-
-  // Try shrinking individual elements
-  // Note: This requires more complex RTTI manipulation
-
-  Result := Candidates;
 end;
 
 { TListGenerator }
@@ -179,76 +280,128 @@ constructor TListGenerator.Create(const MinCount: Integer; const MaxCount: Integ
                                   const ElementGenerator: IValueGenerator;
                                   const ElementTypeInfo: PTypeInfo);
 begin
-  inherited Create;
-  FMinCount := MinCount;
-  FMaxCount := MaxCount;
+  inherited Create(MinCount, MaxCount);
   FElementGenerator := ElementGenerator;
   FElementTypeInfo := ElementTypeInfo;
 end;
 
 function TListGenerator.GenerateValue: TValue;
-var
-  Count: Integer;
-  I: Integer;
 begin
-  Count := FMinCount + Random(FMaxCount - FMinCount + 1);
+  const Elements = GenerateElements(FElementGenerator);
+  Result := ToListValue(Elements);
+end;
 
-  // Create Spring.Collections list based on element type
+function TListGenerator.Shrink(const Value: TValue): IList<TValue>;
+begin
+  Result := TCollections.CreateList<TValue>;
+  const Elements = ElementsOf(Value);
+  const Candidates = ShrinkElements(Elements, FElementGenerator);
+  for var Candidate in Candidates do
+  begin
+    const ListValue = ToListValue(Candidate);
+    Result.Add(ListValue);
+  end;
+end;
+
+function TListGenerator.ToListValue(const Elements: IList<TValue>): TValue;
+begin
+  const IsBoolean = (FElementTypeInfo = TypeInfo(Boolean));
+  if IsBoolean then
+  begin
+    const Booleans = TCollections.CreateList<Boolean>;
+    for var Element in Elements do
+    begin
+      Booleans.Add(Element.AsBoolean);
+    end;
+    Exit(TValue.From<IList<Boolean>>(Booleans));
+  end;
+
   case FElementTypeInfo.Kind of
     tkInteger, tkInt64:
       begin
-        var IntList := TCollections.CreateList<Int64>;
-        for I := 1 to Count do
-          IntList.Add(FElementGenerator.GenerateValue.AsInt64);
-        Result := TValue.From<IList<Int64>>(IntList);
+        const Integers = TCollections.CreateList<Int64>;
+        for var Element in Elements do
+        begin
+          Integers.Add(Element.AsInt64);
+        end;
+        Result := TValue.From<IList<Int64>>(Integers);
       end;
 
     tkUString, tkString, tkWString, tkLString:
       begin
-        var StrList := TCollections.CreateList<string>;
-        for I := 1 to Count do
-          StrList.Add(FElementGenerator.GenerateValue.AsString);
-        Result := TValue.From<IList<string>>(StrList);
+        const Strings = TCollections.CreateList<string>;
+        for var Element in Elements do
+        begin
+          Strings.Add(Element.AsString);
+        end;
+        Result := TValue.From<IList<string>>(Strings);
       end;
 
     tkFloat:
       begin
-        var FloatList := TCollections.CreateList<Double>;
-        for I := 1 to Count do
-          FloatList.Add(FElementGenerator.GenerateValue.AsExtended);
-        Result := TValue.From<IList<Double>>(FloatList);
-      end;
-
-    tkEnumeration:
-      begin
-        if FElementTypeInfo = TypeInfo(Boolean) then
+        const Floats = TCollections.CreateList<Double>;
+        for var Element in Elements do
         begin
-          var BoolList := TCollections.CreateList<Boolean>;
-          for I := 1 to Count do
-            BoolList.Add(FElementGenerator.GenerateValue.AsBoolean);
-          Result := TValue.From<IList<Boolean>>(BoolList);
-        end
-        else
-          raise Exception.Create('Unsupported enumeration type for list generation');
+          Floats.Add(Element.AsExtended);
+        end;
+        Result := TValue.From<IList<Double>>(Floats);
       end;
   else
-    raise Exception.CreateFmt('Unsupported type kind for list generation: %d', [Ord(FElementTypeInfo.Kind)]);
+    raise UnsupportedElementType(FElementTypeInfo);
   end;
 end;
 
-function TListGenerator.Shrink(const Value: TValue): IList<TValue>;
-var
-  Candidates: IList<TValue>;
+function TListGenerator.ElementsOf(const Value: TValue): IList<TValue>;
 begin
-  Candidates := TCollections.CreateList<TValue>;
+  Result := TCollections.CreateList<TValue>;
+  const IsBoolean = (FElementTypeInfo = TypeInfo(Boolean));
+  if IsBoolean then
+  begin
+    for var Item in Value.AsType<IList<Boolean>> do
+    begin
+      Result.Add(TValue.From<Boolean>(Item));
+    end;
+    Exit;
+  end;
 
-  // Shrinking for Spring.Collections IList<T>
-  // Note: Requires extracting the IList<T> interface and manipulating it
+  case FElementTypeInfo.Kind of
+    tkInteger, tkInt64:
+      begin
+        for var Item in Value.AsType<IList<Int64>> do
+        begin
+          Result.Add(TValue.From<Int64>(Item));
+        end;
+      end;
 
-  Result := Candidates;
+    tkUString, tkString, tkWString, tkLString:
+      begin
+        for var Item in Value.AsType<IList<string>> do
+        begin
+          Result.Add(TValue.From<string>(Item));
+        end;
+      end;
+
+    tkFloat:
+      begin
+        for var Item in Value.AsType<IList<Double>> do
+        begin
+          Result.Add(TValue.From<Double>(Item));
+        end;
+      end;
+  else
+    raise UnsupportedElementType(FElementTypeInfo);
+  end;
 end;
 
 { TDictionaryGenerator }
+
+class function TDictionaryGenerator.ContainsKey(const Entries: IList<TDictionaryEntry>; const Key: TValue): Boolean;
+begin
+  Result := Entries.Any(function(const Entry: TDictionaryEntry): Boolean
+                        begin
+                          Result := Entry.Key.Equals(Key);
+                        end);
+end;
 
 constructor TDictionaryGenerator.Create(const MinCount: Integer; const MaxCount: Integer;
                                         const KeyGenerator: IValueGenerator;
@@ -256,9 +409,7 @@ constructor TDictionaryGenerator.Create(const MinCount: Integer; const MaxCount:
                                         const KeyTypeInfo: PTypeInfo;
                                         const ValueTypeInfo: PTypeInfo);
 begin
-  inherited Create;
-  FMinCount := MinCount;
-  FMaxCount := MaxCount;
+  inherited Create(MinCount, MaxCount);
   FKeyGenerator := KeyGenerator;
   FValueGenerator := ValueGenerator;
   FKeyTypeInfo := KeyTypeInfo;
@@ -266,71 +417,168 @@ begin
 end;
 
 function TDictionaryGenerator.GenerateValue: TValue;
-var
-  Count: Integer;
-  I: Integer;
-  Key: TValue;
-  Val: TValue;
 begin
-  Count := FMinCount + Random(FMaxCount - FMinCount + 1);
+  const Entries = GenerateEntries;
+  Result := ToDictionaryValue(Entries);
+end;
 
-  // Create Spring.Collections dictionary based on key/value types
-  // Simplified: Support common type combinations
-  if (FKeyTypeInfo.Kind in [tkInteger, tkInt64]) and
-     (FValueTypeInfo.Kind in [tkUString, tkString, tkWString, tkLString]) then
+function TDictionaryGenerator.GenerateEntries: IList<TDictionaryEntry>;
+begin
+  Result := TCollections.CreateList<TDictionaryEntry>;
+  const TargetCount = RandomCount;
+
+  var DuplicatesInARow := 0;
+  while (Result.Count < TargetCount) and (DuplicatesInARow < MaxDuplicateKeysInARow) do
   begin
-    var Dict := TCollections.CreateDictionary<Int64, string>;
-    for I := 1 to Count do
+    const Key = FKeyGenerator.GenerateValue;
+    if ContainsKey(Result, Key) then
     begin
-      Key := FKeyGenerator.GenerateValue;
-      Val := FValueGenerator.GenerateValue;
-      // Ensure unique keys
-      if not Dict.ContainsKey(Key.AsInt64) then
-        Dict.Add(Key.AsInt64, Val.AsString);
-    end;
-    Result := TValue.From<IDictionary<Int64, string>>(Dict);
-  end
-  else if (FKeyTypeInfo.Kind in [tkUString, tkString, tkWString, tkLString]) and
-          (FValueTypeInfo.Kind in [tkInteger, tkInt64]) then
-  begin
-    var Dict := TCollections.CreateDictionary<string, Int64>;
-    for I := 1 to Count do
+      Inc(DuplicatesInARow);
+    end
+    else
     begin
-      Key := FKeyGenerator.GenerateValue;
-      Val := FValueGenerator.GenerateValue;
-      if not Dict.ContainsKey(Key.AsString) then
-        Dict.Add(Key.AsString, Val.AsInt64);
+      const EntryValue = FValueGenerator.GenerateValue;
+      Result.Add(TDictionaryEntry.Create(Key, EntryValue));
+      DuplicatesInARow := 0;
     end;
-    Result := TValue.From<IDictionary<string, Int64>>(Dict);
-  end
-  else if (FKeyTypeInfo.Kind in [tkUString, tkString, tkWString, tkLString]) and
-          (FValueTypeInfo.Kind in [tkUString, tkString, tkWString, tkLString]) then
-  begin
-    var Dict := TCollections.CreateDictionary<string, string>;
-    for I := 1 to Count do
-    begin
-      Key := FKeyGenerator.GenerateValue;
-      Val := FValueGenerator.GenerateValue;
-      if not Dict.ContainsKey(Key.AsString) then
-        Dict.Add(Key.AsString, Val.AsString);
-    end;
-    Result := TValue.From<IDictionary<string, string>>(Dict);
-  end
-  else
-    raise Exception.CreateFmt('Unsupported type combination for dictionary: Key=%d, Value=%d',
-                              [Ord(FKeyTypeInfo.Kind), Ord(FValueTypeInfo.Kind)]);
+  end;
+
+  const HasEnoughEntries = (Result.Count >= MinCount);
+  if not HasEnoughEntries then
+    raise EArgumentException.CreateFmt(NotEnoughUniqueKeys, [Result.Count, MaxDuplicateKeysInARow, MinCount]);
 end;
 
 function TDictionaryGenerator.Shrink(const Value: TValue): IList<TValue>;
-var
-  Candidates: IList<TValue>;
 begin
-  Candidates := TCollections.CreateList<TValue>;
+  Result := TCollections.CreateList<TValue>;
+  const Entries = EntriesOf(Value);
 
-  // Shrinking for Spring.Collections IDictionary<K,V>
-  // Note: Requires extracting the dictionary and manipulating it
+  const ShorterEntries = ShorterLists<TDictionaryEntry>(Entries);
+  for var Shorter in ShorterEntries do
+  begin
+    const DictionaryValue = ToDictionaryValue(Shorter);
+    Result.Add(DictionaryValue);
+  end;
 
-  Result := Candidates;
+  for var Index := 0 to Entries.Count - 1 do
+  begin
+    AddKeyShrinks(Result, Entries, Index);
+    AddValueShrinks(Result, Entries, Index);
+  end;
+end;
+
+procedure TDictionaryGenerator.AddKeyShrinks(const Candidates: IList<TValue>; const Entries: IList<TDictionaryEntry>; const Index: Integer);
+begin
+  const Entry = Entries[Index];
+  const Keys = FKeyGenerator.Shrink(Entry.Key);
+  for var Key in Keys do
+  begin
+    if ContainsKey(Entries, Key) then
+      Continue;
+
+    const Replaced = TCollections.CreateList<TDictionaryEntry>(Entries);
+    Replaced[Index] := TDictionaryEntry.Create(Key, Entry.Value);
+    const DictionaryValue = ToDictionaryValue(Replaced);
+    Candidates.Add(DictionaryValue);
+  end;
+end;
+
+procedure TDictionaryGenerator.AddValueShrinks(const Candidates: IList<TValue>; const Entries: IList<TDictionaryEntry>; const Index: Integer);
+begin
+  const Entry = Entries[Index];
+  const EntryValues = FValueGenerator.Shrink(Entry.Value);
+  for var EntryValue in EntryValues do
+  begin
+    const Replaced = TCollections.CreateList<TDictionaryEntry>(Entries);
+    Replaced[Index] := TDictionaryEntry.Create(Entry.Key, EntryValue);
+    const DictionaryValue = ToDictionaryValue(Replaced);
+    Candidates.Add(DictionaryValue);
+  end;
+end;
+
+function TDictionaryGenerator.ToDictionaryValue(const Entries: IList<TDictionaryEntry>): TValue;
+begin
+  const IsIntegerKey = (FKeyTypeInfo.Kind in IntegerKinds);
+  const IsStringKey = (FKeyTypeInfo.Kind in StringKinds);
+  const IsIntegerValue = (FValueTypeInfo.Kind in IntegerKinds);
+  const IsStringValue = (FValueTypeInfo.Kind in StringKinds);
+
+  if IsIntegerKey and IsStringValue then
+  begin
+    const Dictionary = TCollections.CreateDictionary<Int64, string>;
+    for var Entry in Entries do
+    begin
+      Dictionary.Add(Entry.Key.AsInt64, Entry.Value.AsString);
+    end;
+    Exit(TValue.From<IDictionary<Int64, string>>(Dictionary));
+  end;
+
+  if IsStringKey and IsIntegerValue then
+  begin
+    const Dictionary = TCollections.CreateDictionary<string, Int64>;
+    for var Entry in Entries do
+    begin
+      Dictionary.Add(Entry.Key.AsString, Entry.Value.AsInt64);
+    end;
+    Exit(TValue.From<IDictionary<string, Int64>>(Dictionary));
+  end;
+
+  if IsStringKey and IsStringValue then
+  begin
+    const Dictionary = TCollections.CreateDictionary<string, string>;
+    for var Entry in Entries do
+    begin
+      Dictionary.Add(Entry.Key.AsString, Entry.Value.AsString);
+    end;
+    Exit(TValue.From<IDictionary<string, string>>(Dictionary));
+  end;
+
+  raise UnsupportedCombination;
+end;
+
+function TDictionaryGenerator.EntriesOf(const Value: TValue): IList<TDictionaryEntry>;
+begin
+  Result := TCollections.CreateList<TDictionaryEntry>;
+  const IsIntegerKey = (FKeyTypeInfo.Kind in IntegerKinds);
+  const IsStringKey = (FKeyTypeInfo.Kind in StringKinds);
+  const IsIntegerValue = (FValueTypeInfo.Kind in IntegerKinds);
+  const IsStringValue = (FValueTypeInfo.Kind in StringKinds);
+
+  if IsIntegerKey and IsStringValue then
+  begin
+    for var Pair in Value.AsType<IDictionary<Int64, string>> do
+    begin
+      Result.Add(TDictionaryEntry.Create(TValue.From<Int64>(Pair.Key), TValue.From<string>(Pair.Value)));
+    end;
+    Exit;
+  end;
+
+  if IsStringKey and IsIntegerValue then
+  begin
+    for var Pair in Value.AsType<IDictionary<string, Int64>> do
+    begin
+      Result.Add(TDictionaryEntry.Create(TValue.From<string>(Pair.Key), TValue.From<Int64>(Pair.Value)));
+    end;
+    Exit;
+  end;
+
+  if IsStringKey and IsStringValue then
+  begin
+    for var Pair in Value.AsType<IDictionary<string, string>> do
+    begin
+      Result.Add(TDictionaryEntry.Create(TValue.From<string>(Pair.Key), TValue.From<string>(Pair.Value)));
+    end;
+    Exit;
+  end;
+
+  raise UnsupportedCombination;
+end;
+
+function TDictionaryGenerator.UnsupportedCombination: ENotSupportedException;
+begin
+  const KeyTypeName = GetTypeName(FKeyTypeInfo);
+  const ValueTypeName = GetTypeName(FValueTypeInfo);
+  Result := ENotSupportedException.CreateFmt(UnsupportedDictionaryTypes, [KeyTypeName, ValueTypeName]);
 end;
 
 end.
