@@ -15,6 +15,13 @@ type
     FMax: Int64;
     FExcludeZero: Boolean;
 
+    procedure GuardBounds;
+    function GenerateInRange: Int64;
+    function Span: UInt64;
+    function RandomUpTo(const Limit: UInt64): UInt64;
+    function RandomBits: UInt64;
+    function AddOffsetToMin(const Offset: UInt64): Int64;
+
   public
     constructor Create(const Min: Int64; const Max: Int64; const ExcludeZero: Boolean = False);
 
@@ -24,33 +31,93 @@ type
 
 implementation
 
+resourcestring
+  MinAboveMax = 'Integer range is reversed: Min (%d) is greater than Max (%d)';
+  OnlyZeroExcluded = 'Integer range [0, 0] has no values left when zero is excluded';
+
 constructor TIntegerGenerator.Create(const Min: Int64; const Max: Int64; const ExcludeZero: Boolean);
 begin
   inherited Create;
   FMin := Min;
   FMax := Max;
   FExcludeZero := ExcludeZero;
+  GuardBounds;
+end;
+
+procedure TIntegerGenerator.GuardBounds;
+begin
+  const IsReversed = (FMin > FMax);
+  if IsReversed then
+    raise EArgumentOutOfRangeException.CreateFmt(MinAboveMax, [FMin, FMax]);
+
+  const HasOnlyZero = (FExcludeZero and (FMin = 0) and (FMax = 0));
+  if HasOnlyZero then
+    raise EArgumentOutOfRangeException.Create(OnlyZeroExcluded);
 end;
 
 function TIntegerGenerator.GenerateValue: TValue;
-var
-  Generated: Int64;
-  Range: Int64;
-  RandValue: Double;
 begin
-  Range := FMax - FMin + 1;
-
+  var Generated: Int64;
   repeat
-    if Range <= High(Integer) then
-      Generated := FMin + Random(Integer(Range))
-    else
-    begin
-      RandValue := Random;
-      Generated := FMin + Trunc(RandValue * Range);
-    end;
+    Generated := GenerateInRange;
   until (not FExcludeZero) or (Generated <> 0);
 
   Result := TValue.From<Int64>(Generated);
+end;
+
+function TIntegerGenerator.GenerateInRange: Int64;
+begin
+  const Offset = RandomUpTo(Span);
+  Result := AddOffsetToMin(Offset);
+end;
+
+function TIntegerGenerator.Span: UInt64;
+begin
+  const CrossesZero = ((FMin < 0) and (FMax >= 0));
+  if CrossesZero then
+    Result := UInt64(FMax) + UInt64(-(FMin + 1)) + 1
+  else
+    Result := UInt64(FMax - FMin);
+end;
+
+function TIntegerGenerator.RandomUpTo(const Limit: UInt64): UInt64;
+begin
+  var Mask := Limit;
+  Mask := Mask or (Mask shr 1);
+  Mask := Mask or (Mask shr 2);
+  Mask := Mask or (Mask shr 4);
+  Mask := Mask or (Mask shr 8);
+  Mask := Mask or (Mask shr 16);
+  Mask := Mask or (Mask shr 32);
+
+  repeat
+    Result := RandomBits and Mask;
+  until Result <= Limit;
+end;
+
+function TIntegerGenerator.RandomBits: UInt64;
+const
+  ChunkBits = 16;
+  ChunkCount = 4;
+begin
+  Result := 0;
+  for var Iteration := 1 to ChunkCount do
+  begin
+    const Chunk = UInt64(Random(1 shl ChunkBits));
+    Result := (Result shl ChunkBits) or Chunk;
+  end;
+end;
+
+function TIntegerGenerator.AddOffsetToMin(const Offset: UInt64): Int64;
+const
+  HalfOfUInt64 = UInt64(High(Int64)) + 1;
+begin
+  const FitsInInt64 = (Offset < HalfOfUInt64);
+  if FitsInInt64 then
+    Exit(FMin + Int64(Offset));
+
+  Result := FMin + High(Int64) + 1;
+  Result := Result + Int64(Offset - HalfOfUInt64);
 end;
 
 function TIntegerGenerator.Shrink(const Value: TValue): IList<TValue>;
@@ -74,7 +141,7 @@ begin
     if (IntValue < 0) and (FMax >= 0) and (not FExcludeZero) then
       Candidates.Add(TValue.From<Int64>(0));
 
-    Step := Abs(IntValue) div 2;
+    Step := Abs(IntValue div 2);
     while Step > 0 do
     begin
       if IntValue > 0 then

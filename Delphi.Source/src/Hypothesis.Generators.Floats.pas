@@ -3,6 +3,7 @@ unit Hypothesis.Generators.Floats;
 interface
 
 uses
+  System.SysUtils,
   System.Rtti,
   System.Math,
   Spring.Collections,
@@ -24,6 +25,7 @@ type
     FAllowNaN: Boolean;
     FAllowInfinity: Boolean;
 
+    procedure GuardBounds;
     function GenerateFiniteFloat: Double;
     function IsNearInteger(const Value: Double): Boolean;
   public
@@ -44,6 +46,10 @@ type
 
 implementation
 
+resourcestring
+  FloatBoundIsNaN = 'Float range bounds must be numbers, not NaN';
+  FloatMinAboveMax = 'Float range is reversed: Min (%g) is greater than Max (%g)';
+
 { TFloatGenerator }
 
 constructor TFloatGenerator.Create(const Min: Double; const Max: Double;
@@ -55,12 +61,25 @@ begin
   FMax := Max;
   FAllowNaN := AllowNaN;
   FAllowInfinity := AllowInfinity;
+  GuardBounds;
+end;
+
+procedure TFloatGenerator.GuardBounds;
+begin
+  const HasNaNBound = (IsNan(FMin) or IsNan(FMax));
+  if HasNaNBound then
+    raise EArgumentOutOfRangeException.Create(FloatBoundIsNaN);
+
+  const IsReversed = (FMin > FMax);
+  if IsReversed then
+    raise EArgumentOutOfRangeException.CreateFmt(FloatMinAboveMax, [FMin, FMax]);
 end;
 
 function TFloatGenerator.GenerateFiniteFloat: Double;
 begin
-  // Generate in range [FMin, FMax]
-  Result := FMin + Random * (FMax - FMin);
+  const Fraction: Double = Random;
+  const Interpolated: Double = (FMin * (1.0 - Fraction)) + (FMax * Fraction);
+  Result := EnsureRange(Interpolated, FMin, FMax);
 end;
 
 function TFloatGenerator.GenerateValue: TValue;

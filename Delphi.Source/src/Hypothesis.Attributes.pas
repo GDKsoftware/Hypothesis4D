@@ -242,48 +242,36 @@ type
   private
     FMinCount: Integer;
     FMaxCount: Integer;
-    FElementStrategy: TStrategyAttribute;
 
   public
-    constructor Create(const MinCount: Integer; const MaxCount: Integer;
-                       const ElementStrategy: TStrategyAttribute);
+    constructor Create(const MinCount: Integer; const MaxCount: Integer);
 
     property MinCount: Integer read FMinCount;
     property MaxCount: Integer read FMaxCount;
-    property ElementStrategy: TStrategyAttribute read FElementStrategy;
   end;
 
   ListGenAttribute = class(TStrategyAttribute)
   private
     FMinCount: Integer;
     FMaxCount: Integer;
-    FElementStrategy: TStrategyAttribute;
 
   public
-    constructor Create(const MinCount: Integer; const MaxCount: Integer;
-                       const ElementStrategy: TStrategyAttribute);
+    constructor Create(const MinCount: Integer; const MaxCount: Integer);
 
     property MinCount: Integer read FMinCount;
     property MaxCount: Integer read FMaxCount;
-    property ElementStrategy: TStrategyAttribute read FElementStrategy;
   end;
 
   DictionaryGenAttribute = class(TStrategyAttribute)
   private
     FMinCount: Integer;
     FMaxCount: Integer;
-    FKeyStrategy: TStrategyAttribute;
-    FValueStrategy: TStrategyAttribute;
 
   public
-    constructor Create(const MinCount: Integer; const MaxCount: Integer;
-                       const KeyStrategy: TStrategyAttribute;
-                       const ValueStrategy: TStrategyAttribute);
+    constructor Create(const MinCount: Integer; const MaxCount: Integer);
 
     property MinCount: Integer read FMinCount;
     property MaxCount: Integer read FMaxCount;
-    property KeyStrategy: TStrategyAttribute read FKeyStrategy;
-    property ValueStrategy: TStrategyAttribute read FValueStrategy;
   end;
 
 implementation
@@ -421,33 +409,25 @@ begin
   FDays := Days;
 end;
 
-constructor ArrayGenAttribute.Create(const MinCount: Integer; const MaxCount: Integer;
-                                     const ElementStrategy: TStrategyAttribute);
+constructor ArrayGenAttribute.Create(const MinCount: Integer; const MaxCount: Integer);
 begin
   inherited Create;
   FMinCount := MinCount;
   FMaxCount := MaxCount;
-  FElementStrategy := ElementStrategy;
 end;
 
-constructor ListGenAttribute.Create(const MinCount: Integer; const MaxCount: Integer;
-                                    const ElementStrategy: TStrategyAttribute);
+constructor ListGenAttribute.Create(const MinCount: Integer; const MaxCount: Integer);
 begin
   inherited Create;
   FMinCount := MinCount;
   FMaxCount := MaxCount;
-  FElementStrategy := ElementStrategy;
 end;
 
-constructor DictionaryGenAttribute.Create(const MinCount: Integer; const MaxCount: Integer;
-                                          const KeyStrategy: TStrategyAttribute;
-                                          const ValueStrategy: TStrategyAttribute);
+constructor DictionaryGenAttribute.Create(const MinCount: Integer; const MaxCount: Integer);
 begin
   inherited Create;
   FMinCount := MinCount;
   FMaxCount := MaxCount;
-  FKeyStrategy := KeyStrategy;
-  FValueStrategy := ValueStrategy;
 end;
 
 end.

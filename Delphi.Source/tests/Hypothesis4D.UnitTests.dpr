@@ -32,7 +32,12 @@ uses
   Hypothesis.Generators.Floats.Tests in '..\src\Hypothesis.Generators.Floats.Tests.pas',
   Hypothesis.Generators.Collections in '..\src\Hypothesis.Generators.Collections.pas',
   Hypothesis.Generators.Strings.Tests in '..\src\Hypothesis.Generators.Strings.Tests.pas',
-  Hypothesis.Generators.Collections.Tests in '..\src\Hypothesis.Generators.Collections.Tests.pas';
+  Hypothesis.Generators.Collections.Tests in '..\src\Hypothesis.Generators.Collections.Tests.pas',
+  Hypothesis.Generators.Regex in '..\src\Hypothesis.Generators.Regex.pas',
+  Hypothesis.Generators.Regex.Nodes in '..\src\Hypothesis.Generators.Regex.Nodes.pas',
+  Hypothesis.Generators.Regex.Parser in '..\src\Hypothesis.Generators.Regex.Parser.pas',
+  Hypothesis.Generators.Integers.Tests in '..\src\Hypothesis.Generators.Integers.Tests.pas',
+  Hypothesis.Generators.Factory.Tests in '..\src\Hypothesis.Generators.Factory.Tests.pas';
 
 { keep comment here to protect the following conditional from being removed by the IDE when adding a unit }
 {$IFNDEF TESTINSIGHT}

@@ -6,6 +6,7 @@ uses
   DUnitX.TestFramework,
   System.Rtti,
   System.SysUtils,
+  System.RegularExpressions,
   Spring.Collections,
   Hypothesis.Generators.Interfaces,
   Hypothesis.Generators.Strings;
@@ -47,6 +48,46 @@ type
 
     [Test]
     procedure TestShrinkStringTowardSimpler;
+
+    [Test]
+    procedure Shrink_StringAtMinLen_SimplifiesCharacters;
+
+    [Test]
+    [TestCase('Min above max', '10;5', ';')]
+    [TestCase('Negative min', '-1;5', ';')]
+    procedure Create_InvalidLengthBounds_RaisesArgumentOutOfRange(const MinLen: Integer; const MaxLen: Integer);
+
+    [Test]
+    [TestCase('Exact repeat', '\d{3}-\d{2}', ';')]
+    [TestCase('Bounded repeat', 'a{2,4}', ';')]
+    [TestCase('Open repeat', 'b{2,}c', ';')]
+    [TestCase('Several ranges in one class', '[a-cx-z0-9]{5}', ';')]
+    [TestCase('Negated class', '[^a-z]{4}', ';')]
+    [TestCase('Group and alternation', '(cat|dog)s?', ';')]
+    [TestCase('Nested groups', '((ab)+|c)*d', ';')]
+    [TestCase('Escapes', '\w+@\w+\.com', ';')]
+    [TestCase('Escaped metacharacters', '\(\[\.\]\)\{1\}', ';')]
+    [TestCase('Anchored', '^[A-Z][a-z]*$', ';')]
+    [TestCase('Class with escapes', '[\d\-_]{3}', ';')]
+    procedure GenerateValue_RegexPattern_MatchesPattern(const Pattern: string);
+
+    [Test]
+    [TestCase('Unclosed group', '(abc', ';')]
+    [TestCase('Unclosed class', '[abc', ';')]
+    [TestCase('Unclosed repeat', 'a{2', ';')]
+    [TestCase('Reversed repeat', 'a{3,1}', ';')]
+    [TestCase('Reversed class range', '[z-a]', ';')]
+    [TestCase('Nothing to repeat', '*a', ';')]
+    procedure Create_InvalidRegexPattern_RaisesArgumentException(const Pattern: string);
+
+    [Test]
+    procedure Shrink_RegexValue_CandidatesMatchPatternAndAreShorterOrSimpler;
+
+    [Test]
+    procedure GenerateValue_Email_HasValidLocalPart;
+
+    [Test]
+    procedure Shrink_Email_CandidatesAreValidEmails;
   end;
 
 implementation
@@ -236,6 +277,110 @@ begin
     ShrunkLength := Shrinks[I].AsString.Length;
     Assert.IsTrue(ShrunkLength <= OriginalLength,
                   'Each shrink candidate should be shorter than or equal to original');
+  end;
+end;
+
+procedure TStringGeneratorTests.Shrink_StringAtMinLen_SimplifiesCharacters;
+begin
+  const Generator: IValueGenerator = TStringGenerator.Create(3, 10, TStringCharSet.Alpha);
+
+  const Candidates = Generator.Shrink(TValue.From<string>('xyz'));
+
+  const HasSimplerFirstCharacter = Candidates.Any(function(const Candidate: TValue): Boolean
+                                                  begin
+                                                    Result := (Candidate.AsString = 'ayz');
+                                                  end);
+  const AllKeepMinLen = Candidates.All(function(const Candidate: TValue): Boolean
+                                       begin
+                                         Result := (Candidate.AsString.Length = 3);
+                                       end);
+  Assert.IsTrue(HasSimplerFirstCharacter, 'The first character must simplify to "a"');
+  Assert.IsTrue(AllKeepMinLen, 'No candidate may drop below MinLen');
+end;
+
+procedure TStringGeneratorTests.Create_InvalidLengthBounds_RaisesArgumentOutOfRange(const MinLen: Integer; const MaxLen: Integer);
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      TStringGenerator.Create(MinLen, MaxLen, TStringCharSet.Alpha);
+    end,
+    EArgumentOutOfRangeException);
+end;
+
+procedure TStringGeneratorTests.GenerateValue_RegexPattern_MatchesPattern(const Pattern: string);
+begin
+  const Generator: IValueGenerator = TStringGenerator.Create(Pattern);
+  const FullMatchPattern = Format('\A(?:%s)\z', [Pattern]);
+
+  for var Iteration := 1 to 200 do
+  begin
+    const Generated = Generator.GenerateValue;
+
+    const Text = Generated.AsString;
+    const IsMatch = TRegEx.IsMatch(Text, FullMatchPattern);
+    Assert.IsTrue(IsMatch, Format('"%s" does not match %s', [Text, Pattern]));
+  end;
+end;
+
+procedure TStringGeneratorTests.Create_InvalidRegexPattern_RaisesArgumentException(const Pattern: string);
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      TStringGenerator.Create(Pattern);
+    end,
+    EArgumentException);
+end;
+
+procedure TStringGeneratorTests.Shrink_RegexValue_CandidatesMatchPatternAndAreShorterOrSimpler;
+begin
+  const Pattern = '[a-z]{2,5}[0-9]';
+  const FullMatchPattern = Format('\A(?:%s)\z', [Pattern]);
+  const Generator: IValueGenerator = TStringGenerator.Create(Pattern);
+  const Original = 'hello7';
+
+  const Candidates = Generator.Shrink(TValue.From<string>(Original));
+
+  Assert.IsTrue(Candidates.Count > 0, 'A regex value longer than its minimum must have shrink candidates');
+  for var Candidate in Candidates do
+  begin
+    const Text = Candidate.AsString;
+    const IsMatch = TRegEx.IsMatch(Text, FullMatchPattern);
+    const IsSimpler = ((Text.Length < Original.Length) or ((Text.Length = Original.Length) and (Text < Original)));
+    Assert.IsTrue(IsMatch, Format('Candidate "%s" does not match %s', [Text, Pattern]));
+    Assert.IsTrue(IsSimpler, Format('Candidate "%s" is not simpler than "%s"', [Text, Original]));
+  end;
+end;
+
+procedure TStringGeneratorTests.GenerateValue_Email_HasValidLocalPart;
+begin
+  const Generator: IValueGenerator = TStringGenerator.Create(0, 0, TStringCharSet.Email);
+
+  for var Iteration := 1 to 500 do
+  begin
+    const Generated = Generator.GenerateValue;
+
+    const Email = Generated.AsString;
+    const LocalPart = Email.Substring(0, Email.IndexOf('@'));
+    const IsValidLocalPart = TRegEx.IsMatch(LocalPart, '\A[a-z0-9]+(\.[a-z0-9]+)*\z');
+    Assert.IsTrue(IsValidLocalPart, Format('Invalid local part in "%s"', [Email]));
+  end;
+end;
+
+procedure TStringGeneratorTests.Shrink_Email_CandidatesAreValidEmails;
+begin
+  const Generator: IValueGenerator = TStringGenerator.Create(0, 0, TStringCharSet.Email);
+  const Original = 'john.doe42@example.com';
+
+  const Candidates = Generator.Shrink(TValue.From<string>(Original));
+
+  Assert.IsTrue(Candidates.Count > 0, 'An e-mail address must have shrink candidates');
+  for var Candidate in Candidates do
+  begin
+    const Email = Candidate.AsString;
+    const IsValidEmail = TRegEx.IsMatch(Email, '\A[a-z0-9]+(\.[a-z0-9]+)*@[a-z]+\.com\z');
+    Assert.IsTrue(IsValidEmail, Format('Candidate "%s" is not a valid e-mail address', [Email]));
   end;
 end;
 

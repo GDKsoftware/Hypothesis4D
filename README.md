@@ -189,6 +189,24 @@ Generates URLs such as `https://example.com/docs`. Pass `False` to leave out the
 procedure TestUrl([StringUrl] const Url: string);
 ```
 
+#### `StringRegex(Pattern)`
+Generates strings that match a regular expression. The supported syntax:
+
+- literal characters, and escaped metacharacters such as `\.` or `\(`
+- the escapes `\d \D \w \W \s \S \t \n \r`
+- `.` for any printable ASCII character
+- character classes with one or more ranges, such as `[a-cx-z0-9]`, and negated classes such as `[^a-z]`
+- the quantifiers `*`, `+`, `?`, `{n}`, `{n,}` and `{n,m}`; the open-ended ones repeat at most four times beyond their minimum
+- groups `(...)` and `(?:...)`, and alternation with `|`
+- the anchors `^` and `$`
+
+Other syntax, such as backreferences or lookarounds, raises `EArgumentException` when the generator is created. Shrinking only tries shorter or simpler strings that still match the pattern.
+
+```delphi
+[ForAll(100)]
+procedure TestPostcode([StringRegex('[1-9][0-9]{3} ?[A-Z]{2}')] const Postcode: string);
+```
+
 ### Boolean Strategies
 
 #### `Boolean`
@@ -240,7 +258,7 @@ procedure TestProbability([FloatUnit] const Probability: Double);
 ### Date/DateTime Strategies
 
 #### `DateRange(MinYear, MaxYear)`
-Generates date values (TDate) within the specified year range.
+Generates date values (TDate) from 1 January of `MinYear` to 31 December of `MaxYear`. Every day in that range is equally likely.
 
 ```delphi
 [ForAll(100)]
@@ -256,7 +274,7 @@ procedure TestDateTime([DateTimeRange(1900, 2100)] const DT: TDateTime);
 ```
 
 #### `DateRecent(Days)`
-Generates recent dates within the specified number of days from today.
+Generates dates from `Days` days ago up to and including today, never in the future.
 
 ```delphi
 [ForAll(100)]
@@ -273,11 +291,28 @@ procedure TestTime([TimeRange] const Time: TTime);
 
 ### Collection Strategies
 
-Collection generators (arrays, lists, dictionaries) require manual instantiation due to Delphi's compile-time constant requirements in attributes. Hypothesis provides convenient helper methods to simplify collection generation.
+Put `ArrayGen`, `ListGen` or `DictionaryGen` on the parameter, or pass a generator from one of the helper methods to the generator-based `Run` overload.
+
+#### Collection attributes
+
+`ArrayGen(MinCount, MaxCount)`, `ListGen(MinCount, MaxCount)` and `DictionaryGen(MinCount, MaxCount)` generate a collection with MinCount to MaxCount items. A Delphi attribute cannot take another attribute as an argument, so the element strategy is a separate attribute on the same parameter. `DictionaryGen` takes two: the key strategy first, then the value strategy.
+
+```delphi
+[ForAll(100)]
+procedure TestSum([ArrayGen(1, 10)] [IntRange(1, 100)] const Values: TArray<Integer>);
+
+[ForAll(100)]
+procedure TestNames([ListGen(0, 5)] [StringAlpha(1, 20)] const Names: IList<string>);
+
+[ForAll(50)]
+procedure TestLookup([DictionaryGen(1, 5)] [IntRange(1, 1000)] [StringAlpha(1, 20)] const Names: IDictionary<Int64, string>);
+```
+
+`ArrayGen` works for any dynamic array type that the element values fit, such as `TArray<Integer>` with an integer strategy. `ListGen` and `DictionaryGen` take integer, string, float and Boolean strategies and produce `IList<Int64>`, `IList<string>`, `IList<Double>` or `IList<Boolean>`, and an `IDictionary` with `Int64` or `string` keys. A dictionary always gets at least MinCount entries; if the key strategy cannot produce that many different keys, the property test stops with an `EArgumentException`.
 
 #### Using Collection Helpers
 
-Instead of using attributes, use the helper methods with the generator-based `Run` overload:
+With the helper methods you pass the generators to the generator-based `Run` overload:
 
 ```delphi
 type
@@ -464,12 +499,13 @@ end;
 When a test fails, Hypothesis automatically searches for a simpler failing example:
 
 - **Integers**: Binary search towards zero within valid range
-- **Strings**: Reduce length and simplify characters
+- **Strings**: Reduce length and simplify characters, also when the string is at its minimum length. `StringRegex`, `StringEmail` and `StringUrl` only try values that still match their pattern
 - **Booleans**: True shrinks to False
 - **Floats**: Special values → zero → nearest integer → halfway towards zero
 - **Dates**: Year shrinks towards 2000, month towards January, day towards 1st
 - **DateTimes**: Date components shrink as above, time shrinks towards midnight
 - **Times**: Hour/minute/second/millisecond each shrink towards zero
+- **Collections**: Shorter collections first, never below MinCount, then each item with its own strategy
 
 Example failure output:
 
@@ -485,7 +521,7 @@ Each value appears with its parameter name, formatted by the parameter's type: a
 
 The `Failure` line gives the exception class and message of the minimal example. Shrinking only accepts a smaller example that fails the same way as the original: with the same exception class, or with any DUnitX assertion failure if the original failed an assertion. If the original failed an assertion and a smaller value raises `EDivByZero`, Hypothesis skips that smaller value and reports the assertion failure.
 
-A failing property raises `TPropertyTestFailure`, a descendant of DUnitX's `ETestFailure`, so DUnitX reports the test as failed rather than as an error. `Assert.Pass` inside a property ends the test as passed. Mistakes in the test itself are reported as errors: a generator whose values do not fit the parameter type raises `EInvalidCast`, and a method without `ForAll`, a parameter without a strategy attribute or an unknown method name raises `EInvalidPropertyTest`.
+A failing property raises `TPropertyTestFailure`, a descendant of DUnitX's `ETestFailure`, so DUnitX reports the test as failed rather than as an error. `Assert.Pass` inside a property ends the test as passed. Mistakes in the test itself are reported as errors: a generator whose values do not fit the parameter type raises `EInvalidCast`, and a method without `ForAll`, a parameter without a strategy attribute, a collection attribute without the right number of element strategies or an unknown method name raises `EInvalidPropertyTest`.
 
 ## Best Practices
 
@@ -548,6 +584,7 @@ The library consists of the following main components:
    - `Hypothesis.Generators.Floats`: Float value generation and shrinking
    - `Hypothesis.Generators.DateTimes`: Date, datetime and time value generation and shrinking
    - `Hypothesis.Generators.Collections`: Array, list and dictionary generation and shrinking
+   - `Hypothesis.Generators.Regex`: Generates and shrinks strings that match a regular expression, for `StringRegex`, `StringEmail` and `StringUrl`
    - `Hypothesis.Generators.Factory`: Creates appropriate generators from attributes
 3. **Hypothesis.Core**: Test runner with RTTI-based parameter inspection and shrinking orchestration
 4. **Hypothesis.Runner**: DUnitX framework integration helper (`THypothesis.Run`)
@@ -563,12 +600,11 @@ Current implementation includes:
 - Booleans
 - Floats/Doubles (with special values)
 - Dates, DateTimes, and Times
-- Collections (TArray, IList, IDictionary via helper methods)
+- Collections (TArray, IList, IDictionary)
 
 **⚠️ Collection Limitations**:
-- Collections require manual instantiation using helper methods
-- Cannot use attribute-based generation for collections (Delphi language limitation)
-- Collection types are limited to: Int64, string, Double, Boolean
+- List and dictionary items are limited to: Int64, string, Double, Boolean
+- Dictionary keys are Int64 or string
 
 **📋 Not Yet Implemented**:
 - Records and custom object types
