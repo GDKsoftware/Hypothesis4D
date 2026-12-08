@@ -96,6 +96,9 @@ uses
   Hypothesis.Generators.Floats,
   Hypothesis.Generators.Collections;
 
+const
+  MethodNotFound = 'Method %s not found';
+
 class procedure THypothesis.Run(const TestInstance: TObject; const MethodName: string);
 var
   Context: TRttiContext;
@@ -109,18 +112,11 @@ begin
     Method := RttiType.GetMethod(MethodName);
 
     if Method = nil then
-      raise Exception.CreateFmt('Method %s not found', [MethodName]);
+      raise EInvalidPropertyTest.CreateFmt(MethodNotFound, [MethodName]);
 
     Runner := TPropertyTestRunner.Create;
     try
-      try
-        Runner.RunPropertyTest(Method, TestInstance);
-      except
-        on E: TPropertyTestFailure do
-          raise;
-        on E: Exception do
-          raise Exception.CreateFmt('Property test execution error: %s', [E.Message]);
-      end;
+      Runner.RunPropertyTest(Method, TestInstance);
     finally
       Runner.Free;
     end;
@@ -144,18 +140,11 @@ begin
     Method := RttiType.GetMethod(MethodName);
 
     if Method = nil then
-      raise Exception.CreateFmt('Method %s not found', [MethodName]);
+      raise EInvalidPropertyTest.CreateFmt(MethodNotFound, [MethodName]);
 
     Runner := TPropertyTestRunner.Create;
     try
-      try
-        Runner.RunWithGenerators(Method, TestInstance, Generators, Iterations);
-      except
-        on E: TPropertyTestFailure do
-          raise;
-        on E: Exception do
-          raise Exception.CreateFmt('Property test execution error: %s', [E.Message]);
-      end;
+      Runner.RunWithGenerators(Method, TestInstance, Generators, Iterations);
     finally
       Runner.Free;
     end;

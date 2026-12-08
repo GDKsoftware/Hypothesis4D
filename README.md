@@ -402,6 +402,22 @@ Use the `ForAll` attribute to specify the number of test iterations (default: 10
 procedure TestWithManyIterations([IntRange(1, 100)] const Value: Integer);
 ```
 
+## Replaying a failing run
+
+Every run starts from a new random seed, so each run tries other values. The failure message shows the seed. To run the same values again, add the `Seed` attribute with that number to the property:
+
+```delphi
+[ForAll(100)]
+[Seed(1302457795)]
+procedure TestStringReverse([StringAlpha(0, 50)] const Text: string);
+```
+
+Remove the attribute once the bug is fixed; with it, the property only ever checks that one sequence of values.
+
+If you call `TPropertyTestRunner` yourself, set its `Seed` property before the run. A `Seed` attribute on the method wins over the property.
+
+The generators use Delphi's `Random`. The runner sets `RandSeed` to the seed at the start of a run and puts the previous value back at the end, so other tests keep their own random sequence. A property that calls `Random` itself gets the same numbers on a replay.
+
 ## Multiple Parameters
 
 Property tests can accept multiple parameters with different strategies.
@@ -459,17 +475,24 @@ Example failure output:
 
 ```
 Property test failed on iteration 47/100
-Original values: 'AbCdEfGhIjKlMnOp', 42
-Minimal failing example: 'A', 1
-Seed: 12345678
+Original values: Text = 'AbCdEfGhIjKlMnOp', Count = 42
+Minimal failing example: Text = 'A', Count = 1
+Failure: ETestFailure: Expected [2] but got [1]
+Seed: 12345678 (replay with [Seed(12345678)])
 ```
+
+Each value appears with its parameter name, formatted by the parameter's type: a `TDate` as `2024-03-01`, a `TTime` as `13:45:00.000`, a `TDateTime` as both, and other floats as numbers such as `1.5`.
+
+The `Failure` line gives the exception class and message of the minimal example. Shrinking only accepts a smaller example that fails the same way as the original: with the same exception class, or with any DUnitX assertion failure if the original failed an assertion. If the original failed an assertion and a smaller value raises `EDivByZero`, Hypothesis skips that smaller value and reports the assertion failure.
+
+A failing property raises `TPropertyTestFailure`, a descendant of DUnitX's `ETestFailure`, so DUnitX reports the test as failed rather than as an error. `Assert.Pass` inside a property ends the test as passed. Mistakes in the test itself are reported as errors: a generator whose values do not fit the parameter type raises `EInvalidCast`, and a method without `ForAll`, a parameter without a strategy attribute or an unknown method name raises `EInvalidPropertyTest`.
 
 ## Best Practices
 
 1. **Keep properties simple**: Each test should verify one property
 2. **Use appropriate ranges**: Don't generate more values than needed
 3. **Handle edge cases**: Consider empty strings, zero, negative numbers
-4. **Use meaningful parameter names**: The ParamName helps in error messages
+4. **Use meaningful parameter names**: The failure message lists every value with its parameter name
 5. **Start with fewer iterations**: Use 10-100 iterations during development, increase for CI
 
 ## Examples
@@ -528,7 +551,7 @@ The library consists of the following main components:
    - `Hypothesis.Generators.Factory`: Creates appropriate generators from attributes
 3. **Hypothesis.Core**: Test runner with RTTI-based parameter inspection and shrinking orchestration
 4. **Hypothesis.Runner**: DUnitX framework integration helper (`THypothesis.Run`)
-5. **Hypothesis.Exceptions**: Custom exception types for property test failures
+5. **Hypothesis.Exceptions**: `TPropertyTestFailure` for a failing property and `EInvalidPropertyTest` for a property test that cannot run
 
 ## Limitations
 

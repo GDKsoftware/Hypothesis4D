@@ -21,6 +21,16 @@ type
     property Iterations: Integer read FIterations;
   end;
 
+  SeedAttribute = class(TCustomAttribute)
+  private
+    FSeed: Integer;
+
+  public
+    constructor Create(const Seed: Integer);
+
+    property Seed: Integer read FSeed;
+  end;
+
   IntRangeAttribute = class(TStrategyAttribute)
   private
     FMin: Int64;
@@ -287,6 +297,12 @@ constructor ForAllAttribute.Create(const Iterations: Integer);
 begin
   inherited Create;
   FIterations := Iterations;
+end;
+
+constructor SeedAttribute.Create(const Seed: Integer);
+begin
+  inherited Create;
+  FSeed := Seed;
 end;
 
 constructor IntRangeAttribute.Create(const Min: Int64; const Max: Int64);

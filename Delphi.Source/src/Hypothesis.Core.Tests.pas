@@ -1,4 +1,4 @@
-﻿unit Hypothesis.Core.Tests;
+unit Hypothesis.Core.Tests;
 
 interface
 
@@ -6,7 +6,9 @@ uses
   DUnitX.TestFramework,
   System.SysUtils,
   System.Math,
+  Spring.Collections,
   Hypothesis.Attributes,
+  Hypothesis.Generators.Interfaces,
   Hypothesis.Runner;
 
 type
@@ -254,10 +256,137 @@ type
                                   [IntPositive(5)] const Start: Integer);
   end;
 
+  [TestFixture]
+  TPropertyRunnerTests = class
+  private
+    FRecordedValues: IList<Integer>;
+
+    function FailureMessageOf(const PropertyName: string): string;
+    function FailureMessageWithGenerator(const PropertyName: string; const Generator: IValueGenerator): string;
+    function CaptureFailureMessage(const PropertyName: string; const RunProperty: TProc): string;
+    function RecordValuesWithRunnerSeed(const Seed: Integer): IList<Integer>;
+    function RecordValuesWithSeedAttribute: IList<Integer>;
+
+  public
+    [Test]
+    procedure Create_AfterGlobalRandSeedReset_PicksDifferentSeed;
+
+    [Test]
+    procedure Run_PassingProperty_LeavesGlobalRandSeedUntouched;
+
+    [Test]
+    procedure RunPropertyTest_SameRunnerSeed_GeneratesSameValues;
+
+    [Test]
+    procedure Run_SeedAttribute_ReplaysSameValues;
+
+    [Test]
+    procedure Run_FailingPropertyWithSeedAttribute_ReportsSeed;
+
+    [Test]
+    procedure Run_PropertyRaisesException_ReportsClassAndMessage;
+
+    [Test]
+    procedure Run_PropertyCallsAssertPass_RaisesTestPass;
+
+    [Test]
+    procedure Run_GeneratorTypeDoesNotMatchParameter_RaisesInvalidCast;
+
+    [Test]
+    procedure Run_FailingProperty_RaisesTestFailure;
+
+    [Test]
+    procedure Run_FailingFloatProperty_FormatsValueAsNumber;
+
+    [Test]
+    procedure Run_FailingDateProperty_FormatsValueAsDate;
+
+    [Test]
+    procedure Run_FailingProperty_ReportsParameterNames;
+
+    [Test]
+    procedure Run_SmallerValueFailsWithOtherException_KeepsOriginalFailure;
+
+    [Test]
+    procedure Run_SmallerValueFailsOtherAssertion_ShrinksAcrossAssertions;
+
+    procedure PropertyFailsByMagnitude(const Value: Integer);
+
+    procedure PropertyAssertsByMagnitude(const Value: Integer);
+
+    [ForAll(10)]
+    procedure PropertyAlwaysHolds([IntRange(0, 100)] const Value: Integer);
+
+    [ForAll(20)]
+    procedure PropertyRecordsValue([IntRange(0, 1000000)] const Value: Integer);
+
+    [ForAll(20)]
+    [Seed(4242)]
+    procedure PropertyRecordsValueWithFixedSeed([IntRange(0, 1000000)] const Value: Integer);
+
+    [ForAll(10)]
+    [Seed(99)]
+    procedure PropertyNeverHoldsWithFixedSeed([IntRange(0, 100)] const Value: Integer);
+
+    [ForAll(10)]
+    procedure PropertyRaisesInvalidOp([IntRange(0, 100)] const Value: Integer);
+
+    [ForAll(10)]
+    procedure PropertyCallsAssertPass([IntRange(0, 100)] const Value: Integer);
+
+    [ForAll(10)]
+    procedure PropertyWithMismatchedGenerator([StringAlpha(1, 5)] const Value: Integer);
+
+    [ForAll(10)]
+    procedure PropertyFloatIsNotOneAndAHalf([FloatRange(1.5, 1.5)] const Value: Double);
+
+    [ForAll(10)]
+    procedure PropertyDateIsNever2000([DateRange(2000, 2000)] const Day: TDate);
+
+    [ForAll(10)]
+    procedure PropertyCountTextNeverHolds([IntRange(7, 7)] const Count: Integer;
+                                          [StringAlpha(3, 3)] const Text: string);
+  end;
+
 implementation
 
 uses
-  System.DateUtils;
+  System.DateUtils,
+  System.Rtti,
+  DUnitX.Exceptions,
+  Hypothesis.Core,
+  Hypothesis.Exceptions;
+
+type
+  THalvingGenerator = class(TInterfacedObject, IValueGenerator)
+  public
+    function GenerateValue: TValue;
+    function Shrink(const Value: TValue): IList<TValue>;
+  end;
+
+const
+  FloatPropertyName = 'PropertyFloatIsNotOneAndAHalf';
+  HalvingStartValue = 1000;
+  LargeValueThreshold = 100;
+  LargeValueMessage = 'Large value %d';
+
+function THalvingGenerator.GenerateValue: TValue;
+begin
+  Result := TValue.From<Integer>(HalvingStartValue);
+end;
+
+function THalvingGenerator.Shrink(const Value: TValue): IList<TValue>;
+begin
+  Result := TCollections.CreateList<TValue>;
+
+  const Current = Value.AsInteger;
+  const CanShrink = (Current > 0);
+  if CanShrink then
+  begin
+    Result.Add(TValue.From<Integer>(0));
+    Result.Add(TValue.From<Integer>(Current div 2));
+  end;
+end;
 
 function ReverseInteger(const Value: Integer): Integer;
 var
@@ -791,6 +920,264 @@ begin
   for var I := 4 to 5 do
     Assert.IsTrue((Text[I] >= '0') and (Text[I] <= '9'),
                   Format('Character at position %d should be digit, got %s', [I, Text[I]]));
+end;
+
+procedure TPropertyRunnerTests.Create_AfterGlobalRandSeedReset_PicksDifferentSeed;
+begin
+  RandSeed := 0;
+  const FirstRunner = TPropertyTestRunner.Create;
+  try
+    RandSeed := 0;
+    const SecondRunner = TPropertyTestRunner.Create;
+    try
+      Assert.AreNotEqual(FirstRunner.Seed, SecondRunner.Seed);
+    finally
+      SecondRunner.Free;
+    end;
+  finally
+    FirstRunner.Free;
+  end;
+end;
+
+procedure TPropertyRunnerTests.Run_PassingProperty_LeavesGlobalRandSeedUntouched;
+begin
+  const Expected = 12345;
+  RandSeed := Expected;
+
+  THypothesis.Run(Self, 'PropertyAlwaysHolds');
+
+  Assert.AreEqual(Expected, RandSeed);
+end;
+
+procedure TPropertyRunnerTests.RunPropertyTest_SameRunnerSeed_GeneratesSameValues;
+begin
+  const FirstRun = RecordValuesWithRunnerSeed(4242);
+  const SecondRun = RecordValuesWithRunnerSeed(4242);
+
+  Assert.IsTrue(FirstRun.EqualsTo(SecondRun), 'The same seed should generate the same values');
+end;
+
+procedure TPropertyRunnerTests.Run_SeedAttribute_ReplaysSameValues;
+begin
+  const FirstRun = RecordValuesWithSeedAttribute;
+  const SecondRun = RecordValuesWithSeedAttribute;
+
+  Assert.IsTrue(FirstRun.EqualsTo(SecondRun), 'The same Seed attribute should generate the same values');
+end;
+
+procedure TPropertyRunnerTests.Run_FailingPropertyWithSeedAttribute_ReportsSeed;
+begin
+  const Message = FailureMessageOf('PropertyNeverHoldsWithFixedSeed');
+
+  Assert.Contains(Message, 'Seed: 99 (replay with [Seed(99)])');
+end;
+
+procedure TPropertyRunnerTests.Run_PropertyRaisesException_ReportsClassAndMessage;
+begin
+  const Message = FailureMessageOf('PropertyRaisesInvalidOp');
+
+  Assert.Contains(Message, 'EInvalidOpException: Property raised');
+end;
+
+procedure TPropertyRunnerTests.Run_PropertyCallsAssertPass_RaisesTestPass;
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      THypothesis.Run(Self, 'PropertyCallsAssertPass');
+    end,
+    ETestPass);
+end;
+
+procedure TPropertyRunnerTests.Run_GeneratorTypeDoesNotMatchParameter_RaisesInvalidCast;
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      THypothesis.Run(Self, 'PropertyWithMismatchedGenerator');
+    end,
+    EInvalidCast);
+end;
+
+procedure TPropertyRunnerTests.Run_FailingProperty_RaisesTestFailure;
+begin
+  Assert.WillRaiseDescendant(
+    procedure
+    begin
+      THypothesis.Run(Self, FloatPropertyName);
+    end,
+    ETestFailure);
+end;
+
+procedure TPropertyRunnerTests.Run_FailingFloatProperty_FormatsValueAsNumber;
+begin
+  const Message = FailureMessageOf(FloatPropertyName);
+
+  Assert.Contains(Message, '1.5');
+  Assert.DoesNotContain(Message, '1899');
+end;
+
+procedure TPropertyRunnerTests.Run_FailingDateProperty_FormatsValueAsDate;
+begin
+  const Message = FailureMessageOf('PropertyDateIsNever2000');
+
+  Assert.Contains(Message, '2000-');
+end;
+
+procedure TPropertyRunnerTests.Run_FailingProperty_ReportsParameterNames;
+begin
+  const Message = FailureMessageOf('PropertyCountTextNeverHolds');
+
+  Assert.Contains(Message, 'Minimal failing example: Count = 7, Text = ');
+end;
+
+procedure TPropertyRunnerTests.Run_SmallerValueFailsWithOtherException_KeepsOriginalFailure;
+begin
+  const Generator: IValueGenerator = THalvingGenerator.Create;
+
+  const Message = FailureMessageWithGenerator('PropertyFailsByMagnitude', Generator);
+
+  Assert.Contains(Message, 'Minimal failing example: Value = 125');
+  Assert.Contains(Message, 'Failure: EInvalidOpException: ');
+end;
+
+procedure TPropertyRunnerTests.Run_SmallerValueFailsOtherAssertion_ShrinksAcrossAssertions;
+begin
+  const Generator: IValueGenerator = THalvingGenerator.Create;
+
+  const Message = FailureMessageWithGenerator('PropertyAssertsByMagnitude', Generator);
+
+  Assert.Contains(Message, 'Minimal failing example: Value = 0');
+  Assert.Contains(Message, 'Failure: ETestFailureStrCompare: ');
+end;
+
+function TPropertyRunnerTests.FailureMessageOf(const PropertyName: string): string;
+begin
+  Result := CaptureFailureMessage(PropertyName,
+                                  procedure
+                                  begin
+                                    THypothesis.Run(Self, PropertyName);
+                                  end);
+end;
+
+function TPropertyRunnerTests.FailureMessageWithGenerator(const PropertyName: string; const Generator: IValueGenerator): string;
+begin
+  Result := CaptureFailureMessage(PropertyName,
+                                  procedure
+                                  begin
+                                    THypothesis.Run(Self, PropertyName, [Generator], 1);
+                                  end);
+end;
+
+function TPropertyRunnerTests.CaptureFailureMessage(const PropertyName: string; const RunProperty: TProc): string;
+begin
+  Result := '';
+  try
+    RunProperty;
+  except
+    on E: TPropertyTestFailure do
+      Exit(E.Message);
+  end;
+
+  Assert.FailFmt('Property %s should have failed', [PropertyName]);
+end;
+
+function TPropertyRunnerTests.RecordValuesWithRunnerSeed(const Seed: Integer): IList<Integer>;
+begin
+  FRecordedValues := TCollections.CreateList<Integer>;
+
+  var Context := TRttiContext.Create;
+  const Runner = TPropertyTestRunner.Create;
+  try
+    const FixtureType = Context.GetType(ClassType);
+    const Method = FixtureType.GetMethod('PropertyRecordsValue');
+    Runner.Seed := Seed;
+    Runner.RunPropertyTest(Method, Self);
+  finally
+    Runner.Free;
+    Context.Free;
+  end;
+
+  Result := FRecordedValues;
+end;
+
+function TPropertyRunnerTests.RecordValuesWithSeedAttribute: IList<Integer>;
+begin
+  FRecordedValues := TCollections.CreateList<Integer>;
+
+  THypothesis.Run(Self, 'PropertyRecordsValueWithFixedSeed');
+
+  Result := FRecordedValues;
+end;
+
+procedure TPropertyRunnerTests.PropertyFailsByMagnitude(const Value: Integer);
+begin
+  const IsLarge = (Value >= LargeValueThreshold);
+  if IsLarge then
+    raise EInvalidOpException.CreateFmt(LargeValueMessage, [Value]);
+
+  Assert.FailFmt('Small value %d', [Value]);
+end;
+
+procedure TPropertyRunnerTests.PropertyAssertsByMagnitude(const Value: Integer);
+begin
+  const IsLarge = (Value >= LargeValueThreshold);
+  if IsLarge then
+    Assert.FailFmt(LargeValueMessage, [Value]);
+
+  raise ETestFailureStrCompare.Create('small', 'large', 'Small value', nil);
+end;
+
+procedure TPropertyRunnerTests.PropertyAlwaysHolds(const Value: Integer);
+begin
+  Assert.IsTrue(Value >= 0);
+end;
+
+procedure TPropertyRunnerTests.PropertyRecordsValue(const Value: Integer);
+begin
+  FRecordedValues.Add(Value);
+end;
+
+procedure TPropertyRunnerTests.PropertyRecordsValueWithFixedSeed(const Value: Integer);
+begin
+  FRecordedValues.Add(Value);
+end;
+
+procedure TPropertyRunnerTests.PropertyNeverHoldsWithFixedSeed(const Value: Integer);
+begin
+  Assert.FailFmt('Value %d never holds', [Value]);
+end;
+
+procedure TPropertyRunnerTests.PropertyRaisesInvalidOp(const Value: Integer);
+begin
+  raise EInvalidOpException.CreateFmt('Property raised for %d', [Value]);
+end;
+
+procedure TPropertyRunnerTests.PropertyCallsAssertPass(const Value: Integer);
+begin
+  Assert.Pass('Passed explicitly');
+end;
+
+procedure TPropertyRunnerTests.PropertyWithMismatchedGenerator(const Value: Integer);
+begin
+  Assert.AreEqual(Value, Value);
+end;
+
+procedure TPropertyRunnerTests.PropertyFloatIsNotOneAndAHalf(const Value: Double);
+begin
+  const IsOneAndAHalf = SameValue(Value, 1.5);
+  Assert.IsFalse(IsOneAndAHalf, 'Value should not be 1.5');
+end;
+
+procedure TPropertyRunnerTests.PropertyDateIsNever2000(const Day: TDate);
+begin
+  const IsYear2000 = (YearOf(Day) = 2000);
+  Assert.IsFalse(IsYear2000, 'Day should not fall in 2000');
+end;
+
+procedure TPropertyRunnerTests.PropertyCountTextNeverHolds(const Count: Integer; const Text: string);
+begin
+  Assert.FailFmt('Count %d and text %s never hold', [Count, Text]);
 end;
 
 end.

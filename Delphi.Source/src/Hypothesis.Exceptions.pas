@@ -5,10 +5,13 @@ interface
 uses
   System.SysUtils,
   System.Rtti,
-  Spring.Collections;
+  Spring.Collections,
+  DUnitX.Exceptions;
 
 type
-  TPropertyTestFailure = class(Exception)
+  EInvalidPropertyTest = class(Exception);
+
+  TPropertyTestFailure = class(ETestFailure)
   private
     FOriginalValues: IList<TValue>;
     FMinimalValues: IList<TValue>;
