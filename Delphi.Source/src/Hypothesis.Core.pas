@@ -6,7 +6,6 @@ uses
   System.SysUtils,
   System.Rtti,
   System.TypInfo,
-  System.Math,
   Spring.Collections,
   Hypothesis.Generators.Interfaces;
 
@@ -17,20 +16,62 @@ type
     Generator: IInterface;
   end;
 
+  TExampleFailure = record
+    ExceptionClass: ExceptClass;
+    Message: string;
+
+    function Description: string;
+    function IsSameKindAs(const Other: TExampleFailure): Boolean;
+  end;
+
+  TFalsifyingExample = record
+    Values: IList<TValue>;
+    Failure: TExampleFailure;
+  end;
+
   TPropertyTestRunner = class
   private
-    FContext: TRttiContext;
     FSeed: Integer;
 
-    function ExtractForAllAttribute(const Method: TRttiMethod): TCustomAttribute;
+    class function CreateFreshSeed: Integer; static;
+
     function ExtractParameterAttributes(const Method: TRttiMethod): IList<TParameterInfo>;
-    function ExecuteTest(const Method: TRttiMethod; const Instance: TObject; const ParamValues: IList<TValue>): Boolean;
-    function ShrinkFailure(const Method: TRttiMethod; const Instance: TObject; const OriginalValues: IList<TValue>; const Params: IList<TParameterInfo>): IList<TValue>;
-    function FormatValueList(const Values: IList<TValue>): string;
+    function CreateParameterInfos(const Method: TRttiMethod; const Generators: array of IValueGenerator): IList<TParameterInfo>;
+    procedure RunIterations(const Method: TRttiMethod; const Instance: TObject; const Params: IList<TParameterInfo>; const Iterations: Integer);
+    procedure ApplySeedAttribute(const Method: TRttiMethod);
+    procedure RunIteration(const Method: TRttiMethod;
+                           const Instance: TObject;
+                           const Params: IList<TParameterInfo>;
+                           const Iteration: Integer;
+                           const Iterations: Integer);
+    function GenerateValues(const Params: IList<TParameterInfo>): IList<TValue>;
+    function TryRunExample(const Method: TRttiMethod;
+                           const Instance: TObject;
+                           const Params: IList<TParameterInfo>;
+                           const Values: IList<TValue>;
+                           out Failure: TExampleFailure): Boolean;
+    function CastArguments(const Params: IList<TParameterInfo>; const Values: IList<TValue>): TArray<TValue>;
+    function ShrinkFailure(const Method: TRttiMethod;
+                           const Instance: TObject;
+                           const Params: IList<TParameterInfo>;
+                           const Original: TFalsifyingExample): TFalsifyingExample;
+    function TryFindSmallerExample(const Method: TRttiMethod;
+                                   const Instance: TObject;
+                                   const Params: IList<TParameterInfo>;
+                                   const Current: TFalsifyingExample;
+                                   out Smaller: TFalsifyingExample): Boolean;
+    function ReplaceValue(const Values: IList<TValue>; const Index: Integer; const Value: TValue): IList<TValue>;
+    function BuildFailureMessage(const Params: IList<TParameterInfo>;
+                                 const Original: TFalsifyingExample;
+                                 const Minimal: TFalsifyingExample;
+                                 const Iteration: Integer;
+                                 const Iterations: Integer): string;
+    function FormatExample(const Params: IList<TParameterInfo>; const Values: IList<TValue>): string;
+    function FormatValue(const Value: TValue; const ValueType: TRttiType): string;
+    function FormatFloatValue(const Value: TValue; const ValueType: TRttiType): string;
 
   public
     constructor Create;
-    destructor Destroy; override;
 
     procedure RunPropertyTest(const Method: TRttiMethod; const Instance: TObject);
     procedure RunWithGenerators(const Method: TRttiMethod; const Instance: TObject;
@@ -43,35 +84,67 @@ type
 implementation
 
 uses
+  DUnitX.Exceptions,
   Hypothesis.Attributes,
   Hypothesis.Exceptions,
   Hypothesis.Generators.Factory;
 
+const
+  FailureMessageLines: array[0..4] of string = (
+    'Property test failed on iteration %d/%d',
+    'Original values: %s',
+    'Minimal failing example: %s',
+    'Failure: %s',
+    'Seed: %d (replay with [Seed(%d)])'
+  );
+  FailureDescription = '%s: %s';
+  NamedValue = '%s = %s';
+  ArgumentCastFailed = 'Parameter %s of type %s cannot take a generated value of type %s';
+  DateFormat = 'yyyy-mm-dd';
+  TimeFormat = 'hh:nn:ss.zzz';
+  DateTimeFormat = 'yyyy-mm-dd hh:nn:ss.zzz';
+
+function TExampleFailure.Description: string;
+begin
+  Result := Format(FailureDescription, [ExceptionClass.ClassName, Message]);
+end;
+
+function TExampleFailure.IsSameKindAs(const Other: TExampleFailure): Boolean;
+begin
+  const BothAreAssertionFailures = (ExceptionClass.InheritsFrom(ETestFailure) and
+                                    Other.ExceptionClass.InheritsFrom(ETestFailure));
+  Result := BothAreAssertionFailures or (ExceptionClass = Other.ExceptionClass);
+end;
+
+class function TPropertyTestRunner.CreateFreshSeed: Integer;
+begin
+  const Guid = TGUID.NewGuid;
+  Result := Integer(Guid.D1 and Cardinal(MaxInt));
+end;
+
 constructor TPropertyTestRunner.Create;
 begin
   inherited Create;
-  FContext := TRttiContext.Create;
-  FSeed := Random(MaxInt);
-  RandSeed := FSeed;
+  FSeed := CreateFreshSeed;
 end;
 
-destructor TPropertyTestRunner.Destroy;
+procedure TPropertyTestRunner.RunPropertyTest(const Method: TRttiMethod; const Instance: TObject);
 begin
-  FContext.Free;
-  inherited;
+  const ForAll = Method.GetAttribute<ForAllAttribute>;
+  if not Assigned(ForAll) then
+    raise EInvalidPropertyTest.Create('Method must have ForAll attribute');
+
+  const Params = ExtractParameterAttributes(Method);
+  RunIterations(Method, Instance, Params, ForAll.Iterations);
 end;
 
-function TPropertyTestRunner.ExtractForAllAttribute(const Method: TRttiMethod): TCustomAttribute;
-var
-  Attr: TCustomAttribute;
+procedure TPropertyTestRunner.RunWithGenerators(const Method: TRttiMethod;
+                                               const Instance: TObject;
+                                               const Generators: array of IValueGenerator;
+                                               const Iterations: Integer);
 begin
-  for Attr in Method.GetAttributes do
-  begin
-    if Attr is ForAllAttribute then
-      Exit(Attr);
-  end;
-
-  Result := nil;
+  const Params = CreateParameterInfos(Method, Generators);
+  RunIterations(Method, Instance, Params, Iterations);
 end;
 
 function TPropertyTestRunner.ExtractParameterAttributes(const Method: TRttiMethod): IList<TParameterInfo>;
@@ -99,7 +172,7 @@ begin
     end;
 
     if StrategyAttr = nil then
-      raise Exception.CreateFmt('Parameter %s has no strategy attribute', [Param.Name]);
+      raise EInvalidPropertyTest.CreateFmt('Parameter %s has no strategy attribute', [Param.Name]);
 
     Info.ParamName := Param.Name;
     Info.ParamType := Param.ParamType;
@@ -109,240 +182,221 @@ begin
   end;
 end;
 
-function TPropertyTestRunner.ExecuteTest(const Method: TRttiMethod; const Instance: TObject; const ParamValues: IList<TValue>): Boolean;
-var
-  Args: TArray<TValue>;
-  I: Integer;
+function TPropertyTestRunner.CreateParameterInfos(const Method: TRttiMethod; const Generators: array of IValueGenerator): IList<TParameterInfo>;
 begin
-  SetLength(Args, ParamValues.Count);
-  for I := 0 to ParamValues.Count - 1 do
-    Args[I] := ParamValues[I];
+  const RttiParams = Method.GetParameters;
+  const CountsMatch = (Length(Generators) = Length(RttiParams));
+  if not CountsMatch then
+    raise EInvalidPropertyTest.CreateFmt('Generator count (%d) does not match parameter count (%d)',
+                                         [Length(Generators), Length(RttiParams)]);
 
-  try
-    Method.Invoke(Instance, Args);
-    Result := True;
-  except
-    Result := False;
+  Result := TCollections.CreateList<TParameterInfo>;
+  for var Index := 0 to High(Generators) do
+  begin
+    var ParamInfo: TParameterInfo;
+    ParamInfo.ParamName := RttiParams[Index].Name;
+    ParamInfo.ParamType := RttiParams[Index].ParamType;
+    ParamInfo.Generator := Generators[Index];
+    Result.Add(ParamInfo);
   end;
 end;
 
-function TPropertyTestRunner.ShrinkFailure(const Method: TRttiMethod; const Instance: TObject; const OriginalValues: IList<TValue>; const Params: IList<TParameterInfo>): IList<TValue>;
-var
-  BestValues: IList<TValue>;
-  ParamIndex: Integer;
-  Generator: IValueGenerator;
-  Candidates: IList<TValue>;
-  Candidate: TValue;
-  TestValues: IList<TValue>;
-  I: Integer;
-  Improved: Boolean;
+procedure TPropertyTestRunner.RunIterations(const Method: TRttiMethod; const Instance: TObject; const Params: IList<TParameterInfo>; const Iterations: Integer);
 begin
-  BestValues := TCollections.CreateList<TValue>;
-  for I := 0 to OriginalValues.Count - 1 do
-    BestValues.Add(OriginalValues[I]);
+  ApplySeedAttribute(Method);
 
-  repeat
-    Improved := False;
-
-    for ParamIndex := 0 to Params.Count - 1 do
+  const CallerRandSeed = RandSeed;
+  RandSeed := FSeed;
+  try
+    for var Iteration := 1 to Iterations do
     begin
-      Generator := Params[ParamIndex].Generator as IValueGenerator;
-      Candidates := Generator.Shrink(BestValues[ParamIndex]);
-
-      for Candidate in Candidates do
-      begin
-        TestValues := TCollections.CreateList<TValue>;
-        for I := 0 to BestValues.Count - 1 do
-        begin
-          if I = ParamIndex then
-            TestValues.Add(Candidate)
-          else
-            TestValues.Add(BestValues[I]);
-        end;
-
-        if not ExecuteTest(Method, Instance, TestValues) then
-        begin
-          BestValues := TestValues;
-          Improved := True;
-          Break;
-        end;
-      end;
-
-      if Improved then
-        Break;
+      RunIteration(Method, Instance, Params, Iteration, Iterations);
     end;
-  until not Improved;
-
-  Result := BestValues;
+  finally
+    RandSeed := CallerRandSeed;
+  end;
 end;
 
-function TPropertyTestRunner.FormatValueList(const Values: IList<TValue>): string;
-var
-  I: Integer;
-  Parts: TArray<string>;
+procedure TPropertyTestRunner.ApplySeedAttribute(const Method: TRttiMethod);
 begin
+  const FixedSeed = Method.GetAttribute<SeedAttribute>;
+  if Assigned(FixedSeed) then
+    FSeed := FixedSeed.Seed;
+end;
+
+procedure TPropertyTestRunner.RunIteration(const Method: TRttiMethod;
+                                           const Instance: TObject;
+                                           const Params: IList<TParameterInfo>;
+                                           const Iteration: Integer;
+                                           const Iterations: Integer);
+begin
+  var Original: TFalsifyingExample;
+  Original.Values := GenerateValues(Params);
+  const Passed = TryRunExample(Method, Instance, Params, Original.Values, Original.Failure);
+  if Passed then
+    Exit;
+
+  const Minimal = ShrinkFailure(Method, Instance, Params, Original);
+  const Message = BuildFailureMessage(Params, Original, Minimal, Iteration, Iterations);
+  raise TPropertyTestFailure.Create(Message, Original.Values, Minimal.Values, Iteration, FSeed);
+end;
+
+function TPropertyTestRunner.GenerateValues(const Params: IList<TParameterInfo>): IList<TValue>;
+begin
+  Result := TCollections.CreateList<TValue>;
+  for var Param in Params do
+  begin
+    const Generator = Param.Generator as IValueGenerator;
+    const GeneratedValue = Generator.GenerateValue;
+    Result.Add(GeneratedValue);
+  end;
+end;
+
+function TPropertyTestRunner.TryRunExample(const Method: TRttiMethod;
+                                           const Instance: TObject;
+                                           const Params: IList<TParameterInfo>;
+                                           const Values: IList<TValue>;
+                                           out Failure: TExampleFailure): Boolean;
+begin
+  Failure := Default(TExampleFailure);
+  const Arguments = CastArguments(Params, Values);
+
+  try
+    Method.Invoke(Instance, Arguments);
+  except
+    on ETestPass do
+      raise;
+    on ETimedOut do
+      raise;
+    on E: Exception do
+    begin
+      Failure.ExceptionClass := ExceptClass(E.ClassType);
+      Failure.Message        := E.Message;
+      Exit(False);
+    end;
+  end;
+
+  Result := True;
+end;
+
+function TPropertyTestRunner.CastArguments(const Params: IList<TParameterInfo>; const Values: IList<TValue>): TArray<TValue>;
+begin
+  SetLength(Result, Values.Count);
+  for var Index := 0 to Values.Count - 1 do
+  begin
+    const Param = Params[Index];
+    const Value = Values[Index];
+    const IsCast = Value.TryCast(Param.ParamType.Handle, Result[Index]);
+    if not IsCast then
+    begin
+      const ValueTypeName = GetTypeName(Value.TypeInfo);
+      raise EInvalidCast.CreateFmt(ArgumentCastFailed, [Param.ParamName, Param.ParamType.Name, ValueTypeName]);
+    end;
+  end;
+end;
+
+function TPropertyTestRunner.ShrinkFailure(const Method: TRttiMethod;
+                                           const Instance: TObject;
+                                           const Params: IList<TParameterInfo>;
+                                           const Original: TFalsifyingExample): TFalsifyingExample;
+begin
+  Result := Original;
+
+  var Smaller: TFalsifyingExample;
+  while TryFindSmallerExample(Method, Instance, Params, Result, Smaller) do
+  begin
+    Result := Smaller;
+  end;
+end;
+
+function TPropertyTestRunner.TryFindSmallerExample(const Method: TRttiMethod;
+                                                   const Instance: TObject;
+                                                   const Params: IList<TParameterInfo>;
+                                                   const Current: TFalsifyingExample;
+                                                   out Smaller: TFalsifyingExample): Boolean;
+begin
+  for var ParamIndex := 0 to Params.Count - 1 do
+  begin
+    const Generator = Params[ParamIndex].Generator as IValueGenerator;
+    const Candidates = Generator.Shrink(Current.Values[ParamIndex]);
+
+    for var Candidate in Candidates do
+    begin
+      Smaller.Values := ReplaceValue(Current.Values, ParamIndex, Candidate);
+      const Passed = TryRunExample(Method, Instance, Params, Smaller.Values, Smaller.Failure);
+      if Passed then
+        Continue;
+
+      const FailsTheSameWay = Smaller.Failure.IsSameKindAs(Current.Failure);
+      if FailsTheSameWay then
+        Exit(True);
+    end;
+  end;
+
+  Result := False;
+end;
+
+function TPropertyTestRunner.ReplaceValue(const Values: IList<TValue>; const Index: Integer; const Value: TValue): IList<TValue>;
+begin
+  Result := TCollections.CreateList<TValue>(Values);
+  Result[Index] := Value;
+end;
+
+function TPropertyTestRunner.BuildFailureMessage(const Params: IList<TParameterInfo>;
+                                                 const Original: TFalsifyingExample;
+                                                 const Minimal: TFalsifyingExample;
+                                                 const Iteration: Integer;
+                                                 const Iterations: Integer): string;
+begin
+  const MessageTemplate = string.Join(sLineBreak, FailureMessageLines);
+  const OriginalText = FormatExample(Params, Original.Values);
+  const MinimalText = FormatExample(Params, Minimal.Values);
+  const FailureText = Minimal.Failure.Description;
+
+  Result := Format(MessageTemplate, [Iteration, Iterations, OriginalText, MinimalText, FailureText, FSeed, FSeed]);
+end;
+
+function TPropertyTestRunner.FormatExample(const Params: IList<TParameterInfo>; const Values: IList<TValue>): string;
+begin
+  var Parts: TArray<string>;
   SetLength(Parts, Values.Count);
 
-  for I := 0 to Values.Count - 1 do
+  for var Index := 0 to Values.Count - 1 do
   begin
-    case Values[I].Kind of
-      tkInteger, tkInt64:
-        Parts[I] := Values[I].AsInt64.ToString;
-      tkString, tkUString, tkLString, tkWString:
-        Parts[I] := QuotedStr(Values[I].AsString);
-      tkEnumeration:
-        if Values[I].TypeInfo = TypeInfo(Boolean) then
-          Parts[I] := BoolToStr(Values[I].AsBoolean, True)
-        else
-          Parts[I] := Values[I].ToString;
-      tkFloat:
-        begin
-          const FloatVal = Values[I].AsExtended;
-          if IsNan(FloatVal) then
-            Parts[I] := 'NaN'
-          else if IsInfinite(FloatVal) then
-          begin
-            if FloatVal > 0 then
-              Parts[I] := 'Infinity'
-            else
-              Parts[I] := '-Infinity';
-          end
-          else if (FloatVal >= -657434.0) and (FloatVal <= 2958465.999988) then
-          begin
-            // Likely a TDateTime value (within valid date range)
-            if Frac(FloatVal) = 0 then
-              Parts[I] := FormatDateTime('yyyy-mm-dd', FloatVal)
-            else if Int(FloatVal) = 0 then
-              Parts[I] := FormatDateTime('hh:nn:ss.zzz', FloatVal)
-            else
-              Parts[I] := FormatDateTime('yyyy-mm-dd hh:nn:ss', FloatVal);
-          end
-          else
-            Parts[I] := Format('%.6g', [FloatVal]); // Scientific notation when needed
-        end;
-    else
-      Parts[I] := Values[I].ToString;
-    end;
+    const Param = Params[Index];
+    const FormattedValue = FormatValue(Values[Index], Param.ParamType);
+    Parts[Index] := Format(NamedValue, [Param.ParamName, FormattedValue]);
   end;
 
   Result := string.Join(', ', Parts);
 end;
 
-procedure TPropertyTestRunner.RunPropertyTest(const Method: TRttiMethod; const Instance: TObject);
-var
-  ForAllAttr: TCustomAttribute;
-  Iterations: Integer;
-  Params: IList<TParameterInfo>;
-  ParamValues: IList<TValue>;
-  Iteration: Integer;
-  ParamInfo: TParameterInfo;
-  Generator: IValueGenerator;
-  MinimalValues: IList<TValue>;
-  ErrorMsg: string;
+function TPropertyTestRunner.FormatValue(const Value: TValue; const ValueType: TRttiType): string;
 begin
-  ForAllAttr := ExtractForAllAttribute(Method);
-  if ForAllAttr = nil then
-    raise Exception.Create('Method must have ForAll attribute');
-
-  Iterations := ForAllAttribute(ForAllAttr).Iterations;
-  Params := ExtractParameterAttributes(Method);
-
-  for Iteration := 1 to Iterations do
-  begin
-    ParamValues := TCollections.CreateList<TValue>;
-
-    for ParamInfo in Params do
-    begin
-      Generator := ParamInfo.Generator as IValueGenerator;
-      ParamValues.Add(Generator.GenerateValue);
-    end;
-
-    if not ExecuteTest(Method, Instance, ParamValues) then
-    begin
-      MinimalValues := ShrinkFailure(Method, Instance, ParamValues, Params);
-
-      ErrorMsg := Format('Property test failed on iteration %d/%d' + sLineBreak +
-                        'Original values: %s' + sLineBreak +
-                        'Minimal failing example: %s' + sLineBreak +
-                        'Seed: %d',
-                        [Iteration, Iterations,
-                         FormatValueList(ParamValues),
-                         FormatValueList(MinimalValues),
-                         FSeed]);
-
-      raise TPropertyTestFailure.Create(ErrorMsg, ParamValues, MinimalValues, Iteration, FSeed);
-    end;
+  case Value.Kind of
+    tkString, tkUString, tkLString, tkWString : Result := QuotedStr(Value.AsString);
+    tkFloat                                   : Result := FormatFloatValue(Value, ValueType);
+  else
+    Result := Value.ToString;
   end;
 end;
 
-procedure TPropertyTestRunner.RunWithGenerators(const Method: TRttiMethod;
-                                               const Instance: TObject;
-                                               const Generators: array of IValueGenerator;
-                                               const Iterations: Integer);
-var
-  Iteration: Integer;
-  ParamValues: IList<TValue>;
-  MinimalValues: IList<TValue>;
-  Params: IList<TParameterInfo>;
-  I: Integer;
-  RttiParams: TArray<TRttiParameter>;
-  ErrorMsg: string;
-  OriginalValues: IList<TValue>;
+function TPropertyTestRunner.FormatFloatValue(const Value: TValue; const ValueType: TRttiType): string;
 begin
-  RttiParams := Method.GetParameters;
+  const FloatValue = Value.AsExtended;
+  const TypeHandle = ValueType.Handle;
+  const IsDate = (TypeHandle = TypeInfo(TDate));
+  const IsTime = (TypeHandle = TypeInfo(TTime));
+  const IsDateTime = (TypeHandle = TypeInfo(TDateTime));
 
-  // Validate generator count matches parameter count
-  if Length(Generators) <> Length(RttiParams) then
-    raise Exception.CreateFmt('Generator count (%d) does not match parameter count (%d)',
-                             [Length(Generators), Length(RttiParams)]);
-
-  // Create parameter info list with provided generators
-  Params := TCollections.CreateList<TParameterInfo>;
-  for I := 0 to High(Generators) do
-  begin
-    var ParamInfo: TParameterInfo;
-    ParamInfo.ParamName := RttiParams[I].Name;
-    ParamInfo.ParamType := RttiParams[I].ParamType;
-    ParamInfo.Generator := Generators[I];
-    Params.Add(ParamInfo);
-  end;
-
-  // Execute test iterations
-  for Iteration := 1 to Iterations do
-  begin
-    ParamValues := TCollections.CreateList<TValue>;
-
-    // Generate values using provided generators
-    for I := 0 to Params.Count - 1 do
-    begin
-      const Gen = Params[I].Generator as IValueGenerator;
-      const GeneratedValue = Gen.GenerateValue;
-      ParamValues.Add(GeneratedValue);
-    end;
-
-    // Execute the test
-    if not ExecuteTest(Method, Instance, ParamValues) then
-    begin
-      OriginalValues := TCollections.CreateList<TValue>;
-      for I := 0 to ParamValues.Count - 1 do
-        OriginalValues.Add(ParamValues[I]);
-
-      // Shrink to find minimal failing example
-      MinimalValues := ShrinkFailure(Method, Instance, OriginalValues, Params);
-
-      // Format error message
-      ErrorMsg := Format('Property test failed on iteration %d/%d' + sLineBreak +
-                         'Original values: %s' + sLineBreak +
-                         'Minimal failing example: %s' + sLineBreak +
-                         'Seed: %d',
-                         [Iteration, Iterations,
-                          FormatValueList(OriginalValues),
-                          FormatValueList(MinimalValues),
-                          FSeed]);
-
-      raise TPropertyTestFailure.Create(ErrorMsg, ParamValues, MinimalValues, Iteration, FSeed);
-    end;
-  end;
+  if IsDate then
+    Result := FormatDateTime(DateFormat, FloatValue, TFormatSettings.Invariant)
+  else if IsTime then
+    Result := FormatDateTime(TimeFormat, FloatValue, TFormatSettings.Invariant)
+  else if IsDateTime then
+    Result := FormatDateTime(DateTimeFormat, FloatValue, TFormatSettings.Invariant)
+  else
+    Result := FloatToStr(FloatValue, TFormatSettings.Invariant);
 end;
 
 end.
