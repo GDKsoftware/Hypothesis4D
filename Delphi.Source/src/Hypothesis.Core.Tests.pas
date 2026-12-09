@@ -310,6 +310,21 @@ type
     [Test]
     procedure Run_SmallerValueFailsOtherAssertion_ShrinksAcrossAssertions;
 
+    [Test]
+    procedure Run_ArrayElementsDoNotFitParameter_RaisesInvalidCastNamingParameter;
+
+    [Test]
+    procedure Run_FloatFailingAboveBoundary_ShrinksToBoundary;
+
+    [Test]
+    procedure Run_FailingFloatProperty_FormatsValueWithAllSignificantDigits;
+
+    [Test]
+    [TestCase('Array', 'PropertyArrayNeverHolds;Values = [7, 7]', ';')]
+    [TestCase('List', 'PropertyListNeverHolds;Values = [7, 7]', ';')]
+    [TestCase('Dictionary', 'PropertyDictionaryNeverHolds;Values = {3: ''0''}', ';')]
+    procedure Run_FailingCollectionProperty_ReportsElements(const PropertyName: string; const Expected: string);
+
     procedure PropertyFailsByMagnitude(const Value: Integer);
 
     procedure PropertyAssertsByMagnitude(const Value: Integer);
@@ -346,6 +361,24 @@ type
     [ForAll(10)]
     procedure PropertyCountTextNeverHolds([IntRange(7, 7)] const Count: Integer;
                                           [StringAlpha(3, 3)] const Text: string);
+
+    [ForAll(10)]
+    procedure PropertyArrayOfStringsFromIntegers([ArrayGen(1, 3)] [IntRange(1, 9)] const Values: TArray<string>);
+
+    [ForAll(100)]
+    procedure PropertyFloatIsAtMostHalf([FloatUnit] const Value: Double);
+
+    [ForAll(1)]
+    procedure PropertyFloatIsNeverJustAboveOne([FloatRange(1.0000000000000002, 1.0000000000000002)] const Value: Double);
+
+    [ForAll(10)]
+    procedure PropertyArrayNeverHolds([ArrayGen(2, 2)] [IntRange(7, 7)] const Values: TArray<Integer>);
+
+    [ForAll(10)]
+    procedure PropertyListNeverHolds([ListGen(2, 2)] [IntRange(7, 7)] const Values: IList<Int64>);
+
+    [ForAll(10)]
+    procedure PropertyDictionaryNeverHolds([DictionaryGen(1, 1)] [IntRange(3, 3)] [StringNumeric(1, 1)] const Values: IDictionary<Int64, string>);
   end;
 
 implementation
@@ -369,6 +402,8 @@ const
   HalvingStartValue = 1000;
   LargeValueThreshold = 100;
   LargeValueMessage = 'Large value %d';
+  FloatBoundary = 0.5;
+  FloatShrinkTolerance = 1e-6;
 
 function THalvingGenerator.GenerateValue: TValue;
 begin
@@ -1048,6 +1083,53 @@ begin
   Assert.Contains(Message, 'Failure: ETestFailureStrCompare: ');
 end;
 
+procedure TPropertyRunnerTests.Run_ArrayElementsDoNotFitParameter_RaisesInvalidCastNamingParameter;
+begin
+  var Message := '';
+  try
+    THypothesis.Run(Self, 'PropertyArrayOfStringsFromIntegers');
+  except
+    on E: EInvalidCast do
+      Message := E.Message;
+  end;
+
+  Assert.Contains(Message, 'Parameter Values ');
+end;
+
+procedure TPropertyRunnerTests.Run_FloatFailingAboveBoundary_ShrinksToBoundary;
+begin
+  var Minimal: Double := 0.0;
+  try
+    THypothesis.Run(Self, 'PropertyFloatIsAtMostHalf');
+  except
+    on E: TPropertyTestFailure do
+    begin
+      const MinimalValue = E.MinimalValues[0];
+      Minimal := MinimalValue.AsExtended;
+    end;
+  end;
+
+  const IsJustAboveBoundary = ((Minimal > FloatBoundary) and (Minimal < FloatBoundary + FloatShrinkTolerance));
+  const FailureText = Format('Minimal failing value %g is not just above %g', [Minimal, FloatBoundary]);
+  Assert.IsTrue(IsJustAboveBoundary, FailureText);
+end;
+
+procedure TPropertyRunnerTests.Run_FailingFloatProperty_FormatsValueWithAllSignificantDigits;
+begin
+  const Message = FailureMessageOf('PropertyFloatIsNeverJustAboveOne');
+
+  Assert.Contains(Message, 'Minimal failing example: Value = 1.0000000000000002');
+end;
+
+procedure TPropertyRunnerTests.Run_FailingCollectionProperty_ReportsElements(const PropertyName: string; const Expected: string);
+begin
+  const ExpectedText = Format('Minimal failing example: %s', [Expected]);
+
+  const Message = FailureMessageOf(PropertyName);
+
+  Assert.Contains(Message, ExpectedText);
+end;
+
 function TPropertyRunnerTests.FailureMessageOf(const PropertyName: string): string;
 begin
   Result := CaptureFailureMessage(PropertyName,
@@ -1175,6 +1257,38 @@ end;
 procedure TPropertyRunnerTests.PropertyCountTextNeverHolds(const Count: Integer; const Text: string);
 begin
   Assert.FailFmt('Count %d and text %s never hold', [Count, Text]);
+end;
+
+procedure TPropertyRunnerTests.PropertyArrayOfStringsFromIntegers(const Values: TArray<string>);
+begin
+  const HasElements = (Length(Values) > 0);
+  Assert.IsTrue(HasElements, 'ArrayGen(1, 3) delivers at least one element');
+end;
+
+procedure TPropertyRunnerTests.PropertyFloatIsAtMostHalf(const Value: Double);
+begin
+  const IsAboveBoundary = (Value > FloatBoundary);
+  Assert.IsFalse(IsAboveBoundary, 'Value should be at most 0.5');
+end;
+
+procedure TPropertyRunnerTests.PropertyFloatIsNeverJustAboveOne(const Value: Double);
+begin
+  Assert.Fail('A value just above one never holds');
+end;
+
+procedure TPropertyRunnerTests.PropertyArrayNeverHolds(const Values: TArray<Integer>);
+begin
+  Assert.Fail('An array never holds');
+end;
+
+procedure TPropertyRunnerTests.PropertyListNeverHolds(const Values: IList<Int64>);
+begin
+  Assert.Fail('A list never holds');
+end;
+
+procedure TPropertyRunnerTests.PropertyDictionaryNeverHolds(const Values: IDictionary<Int64, string>);
+begin
+  Assert.Fail('A dictionary never holds');
 end;
 
 end.

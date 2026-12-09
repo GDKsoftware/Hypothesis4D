@@ -28,6 +28,7 @@ type
     procedure GuardBounds;
     function GenerateFiniteFloat: Double;
     function IsNearInteger(const Value: Double): Boolean;
+    procedure AddStepsTowardsZero(const Candidates: IList<TValue>; const FloatValue: Double);
   public
     constructor Create(const Min: Double; const Max: Double;
                        const AllowNaN: Boolean = False;
@@ -153,7 +154,7 @@ begin
     if IsNearInteger(FloatValue) then
     begin
       IntValue := Round(FloatValue);
-      if (IntValue >= FMin) and (IntValue <= FMax) and (IntValue <> FloatValue) then
+      if (IntValue >= FMin) and (IntValue <= FMax) and (Abs(IntValue) < Abs(FloatValue)) then
         Candidates.Add(TValue.From<Double>(Double(IntValue)));
     end;
 
@@ -173,9 +174,30 @@ begin
       if (Ceil(FloatValue) <= FMax) and (Ceil(FloatValue) <> FloatValue) then
         Candidates.Add(TValue.From<Double>(Ceil(FloatValue)));
     end;
+
+    AddStepsTowardsZero(Candidates, FloatValue);
   end;
 
   Result := Candidates;
+end;
+
+procedure TFloatGenerator.AddStepsTowardsZero(const Candidates: IList<TValue>; const FloatValue: Double);
+begin
+  var Step: Double := FloatValue / 4.0;
+  var Candidate: Double := FloatValue - Step;
+
+  while Candidate <> FloatValue do
+  begin
+    const IsInRange = ((Candidate >= FMin) and (Candidate <= FMax));
+    if IsInRange then
+    begin
+      const CandidateValue = TValue.From<Double>(Candidate);
+      Candidates.Add(CandidateValue);
+    end;
+
+    Step := Step / 2.0;
+    Candidate := FloatValue - Step;
+  end;
 end;
 
 end.

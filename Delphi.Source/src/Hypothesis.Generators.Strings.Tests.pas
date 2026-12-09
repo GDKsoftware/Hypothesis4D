@@ -58,6 +58,9 @@ type
     procedure Create_InvalidLengthBounds_RaisesArgumentOutOfRange(const MinLen: Integer; const MaxLen: Integer);
 
     [Test]
+    procedure Create_RegexCharSetWithoutPattern_RaisesArgumentException;
+
+    [Test]
     [TestCase('Exact repeat', '\d{3}-\d{2}', ';')]
     [TestCase('Bounded repeat', 'a{2,4}', ';')]
     [TestCase('Open repeat', 'b{2,}c', ';')]
@@ -306,6 +309,16 @@ begin
       TStringGenerator.Create(MinLen, MaxLen, TStringCharSet.Alpha);
     end,
     EArgumentOutOfRangeException);
+end;
+
+procedure TStringGeneratorTests.Create_RegexCharSetWithoutPattern_RaisesArgumentException;
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      TStringGenerator.Create(1, 5, TStringCharSet.Regex);
+    end,
+    EArgumentException);
 end;
 
 procedure TStringGeneratorTests.GenerateValue_RegexPattern_MatchesPattern(const Pattern: string);

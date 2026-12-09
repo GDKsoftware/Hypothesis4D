@@ -73,6 +73,7 @@ uses
 
 const
   PreferredYear = 2000;
+  IsoDateFormat = 'yyyy-mm-dd';
 
 resourcestring
   DatesReversed = 'Date range is reversed: MinDate (%s) is after MaxDate (%s)';
@@ -98,8 +99,12 @@ end;
 procedure TDateTimeGenerator.GuardDates;
 begin
   const IsReversed = (FMinDate > FMaxDate);
-  if IsReversed then
-    raise EArgumentOutOfRangeException.CreateFmt(DatesReversed, [DateToStr(FMinDate), DateToStr(FMaxDate)]);
+  if not IsReversed then
+    Exit;
+
+  const MinDateText = FormatDateTime(IsoDateFormat, FMinDate, TFormatSettings.Invariant);
+  const MaxDateText = FormatDateTime(IsoDateFormat, FMaxDate, TFormatSettings.Invariant);
+  raise EArgumentOutOfRangeException.CreateFmt(DatesReversed, [MinDateText, MaxDateText]);
 end;
 
 function TDateTimeGenerator.GenerateValue: TValue;
