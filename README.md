@@ -494,6 +494,8 @@ end;
 
 `THypothesis` only has helper methods for collections. For other values, create the generator directly, like `TStringGenerator` from `Hypothesis.Generators.Strings` above.
 
+`TStringGenerator.Create(MinLen, MaxLen, CharSet)` is meant for the character sets. With `TStringCharSet.Email` or `TStringCharSet.Url` it ignores MinLen and MaxLen, and `TStringCharSet.Regex` raises `EArgumentException` because there is no pattern; use `TStringGenerator.Create(IncludeProtocol)` for URLs and `TStringGenerator.Create(RegexPattern)` for a pattern.
+
 ## How Shrinking Works
 
 When a test fails, Hypothesis automatically searches for a simpler failing example:
@@ -501,7 +503,7 @@ When a test fails, Hypothesis automatically searches for a simpler failing examp
 - **Integers**: Binary search towards zero within valid range
 - **Strings**: Reduce length and simplify characters, also when the string is at its minimum length. `StringRegex`, `StringEmail` and `StringUrl` only try values that still match their pattern
 - **Booleans**: True shrinks to False
-- **Floats**: Special values → zero → nearest integer → halfway towards zero
+- **Floats**: Special values → zero → whole number towards zero → steps towards zero that halve each time, so a value ends just past the point where the property starts to fail
 - **Dates**: Year shrinks towards 2000, month towards January, day towards 1st
 - **DateTimes**: Date components shrink as above, time shrinks towards midnight
 - **Times**: Hour/minute/second/millisecond each shrink towards zero
@@ -517,11 +519,11 @@ Failure: ETestFailure: Expected [2] but got [1]
 Seed: 12345678 (replay with [Seed(12345678)])
 ```
 
-Each value appears with its parameter name, formatted by the parameter's type: a `TDate` as `2024-03-01`, a `TTime` as `13:45:00.000`, a `TDateTime` as both, and other floats as numbers such as `1.5`.
+Each value appears with its parameter name, formatted by the parameter's type: a `TDate` as `2024-03-01`, a `TTime` as `13:45:00.000`, a `TDateTime` as both, and other floats as numbers such as `1.5`, with as many digits as it takes to read back the exact value (`0.5000000000000001`). An array or list shows its elements, such as `[3, 97]`, and a dictionary its entries, such as `{1: 'a'}`.
 
 The `Failure` line gives the exception class and message of the minimal example. Shrinking only accepts a smaller example that fails the same way as the original: with the same exception class, or with any DUnitX assertion failure if the original failed an assertion. If the original failed an assertion and a smaller value raises `EDivByZero`, Hypothesis skips that smaller value and reports the assertion failure.
 
-A failing property raises `TPropertyTestFailure`, a descendant of DUnitX's `ETestFailure`, so DUnitX reports the test as failed rather than as an error. `Assert.Pass` inside a property ends the test as passed. Mistakes in the test itself are reported as errors: a generator whose values do not fit the parameter type raises `EInvalidCast`, and a method without `ForAll`, a parameter without a strategy attribute, a collection attribute without the right number of element strategies or an unknown method name raises `EInvalidPropertyTest`.
+A failing property raises `TPropertyTestFailure`, a descendant of DUnitX's `ETestFailure`, so DUnitX reports the test as failed rather than as an error. `Assert.Pass` inside a property ends the test as passed. Mistakes in the test itself are reported as errors: a generator whose values do not fit the parameter type raises `EInvalidCast` with the name of the parameter, and a method without `ForAll`, a parameter without a strategy attribute, a parameter with a second strategy attribute (only `ArrayGen`, `ListGen` and `DictionaryGen` take more, for their elements), a collection attribute without the right number of element strategies or an unknown method name raises `EInvalidPropertyTest`.
 
 ## Best Practices
 

@@ -24,6 +24,7 @@ type
     procedure ArrayGenOnList([ArrayGen(1, 2)] [IntRange(1, 9)] const Values: IList<Int64>);
     procedure ListOfDates([ListGen(1, 2)] [DateRange(2000, 2001)] const Values: IList<Double>);
     procedure WithoutStrategy(const Value: Integer);
+    procedure TwoStrategies([IntRange(0, 9)] [StringAlpha(1, 3)] const Value: Integer);
   end;
 
   [TestFixture]
@@ -66,6 +67,7 @@ type
     [TestCase('No element strategy', 'ArrayWithoutElementStrategy')]
     [TestCase('Not a dynamic array', 'ArrayGenOnList')]
     [TestCase('No strategy at all', 'WithoutStrategy')]
+    [TestCase('Second strategy', 'TwoStrategies')]
     procedure CreateFromParameter_InvalidStrategies_RaisesInvalidPropertyTest(const MethodName: string);
 
     [Test]
@@ -108,6 +110,10 @@ begin
 end;
 
 procedure TStrategyHost.WithoutStrategy(const Value: Integer);
+begin
+end;
+
+procedure TStrategyHost.TwoStrategies(const Value: Integer);
 begin
 end;
 

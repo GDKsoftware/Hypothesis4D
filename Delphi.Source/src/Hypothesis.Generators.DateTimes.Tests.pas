@@ -47,6 +47,9 @@ type
 
     [Test]
     procedure TestShrinkTimeComponents;
+
+    [Test]
+    procedure Create_ReversedYears_RaisesWithIsoDates;
   end;
 
   [TestFixture]
@@ -259,6 +262,17 @@ begin
   Shrinks := FDateTimeGenerator.Shrink(Value);
 
   Assert.IsTrue(Shrinks.Count > 0, 'DateTime with time should have shrink candidates');
+end;
+
+procedure TDateTimeGeneratorTests.Create_ReversedYears_RaisesWithIsoDates;
+begin
+  Assert.WillRaiseWithMessage(
+    procedure
+    begin
+      TDateTimeGenerator.Create(2100, 1900, False);
+    end,
+    EArgumentOutOfRangeException,
+    'Date range is reversed: MinDate (2100-01-01) is after MaxDate (1900-12-31)');
 end;
 
 { TTimeGeneratorTests }

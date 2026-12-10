@@ -19,6 +19,7 @@ type
   TGeneratorFactory = class
   private
     class function StrategiesOf(const Parameter: TRttiParameter): IList<TCustomAttribute>;
+    class procedure GuardSingleStrategy(const Parameter: TRttiParameter; const Strategies: IList<TCustomAttribute>);
     class function IsCollectionStrategy(const Strategy: TCustomAttribute): Boolean;
     class function CreateCollection(const Collection: TCustomAttribute;
                                     const ElementStrategies: IList<TCustomAttribute>;
@@ -50,6 +51,8 @@ uses
 resourcestring
   UnsupportedAttribute = 'Unsupported attribute type: %s';
   NoStrategy = 'Parameter %s has no strategy attribute';
+  MoreThanOneStrategy = 'Parameter %s has %d strategy attributes; only ArrayGen, ListGen and DictionaryGen ' +
+                        'take further strategy attributes, for their elements';
   CollectionNeedsParameter = '%s takes its element strategies from the other attributes on the parameter; ' +
                               'create its generator with TGeneratorFactory.CreateFromParameter';
   WrongElementStrategyCount = '%s expects %d element strategy attribute(s) next to it on the same parameter, found %d';
@@ -70,6 +73,7 @@ begin
   const IsCollection = Assigned(Collection);
   if not IsCollection then
   begin
+    GuardSingleStrategy(Parameter, Strategies);
     const Strategy = Strategies.First;
     Exit(CreateFromAttribute(Strategy));
   end;
@@ -87,6 +91,13 @@ begin
     if Attribute is TStrategyAttribute then
       Result.Add(Attribute);
   end;
+end;
+
+class procedure TGeneratorFactory.GuardSingleStrategy(const Parameter: TRttiParameter; const Strategies: IList<TCustomAttribute>);
+begin
+  const HasSingleStrategy = (Strategies.Count = 1);
+  if not HasSingleStrategy then
+    raise EInvalidPropertyTest.CreateFmt(MoreThanOneStrategy, [Parameter.Name, Strategies.Count]);
 end;
 
 class function TGeneratorFactory.IsCollectionStrategy(const Strategy: TCustomAttribute): Boolean;

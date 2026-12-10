@@ -45,6 +45,7 @@ type
                            const Iteration: Integer;
                            const Iterations: Integer);
     function GenerateValues(const Params: IList<TParameterInfo>): IList<TValue>;
+    function GenerateValue(const Param: TParameterInfo): TValue;
     function TryRunExample(const Method: TRttiMethod;
                            const Instance: TObject;
                            const Params: IList<TParameterInfo>;
@@ -67,8 +68,14 @@ type
                                  const Iteration: Integer;
                                  const Iterations: Integer): string;
     function FormatExample(const Params: IList<TParameterInfo>; const Values: IList<TValue>): string;
-    function FormatValue(const Value: TValue; const ValueType: TRttiType): string;
-    function FormatFloatValue(const Value: TValue; const ValueType: TRttiType): string;
+    function FormatValue(const Value: TValue; const TypeHandle: PTypeInfo): string;
+    function FormatFloatValue(const Value: TValue; const TypeHandle: PTypeInfo): string;
+    function FormatNumber(const Number: Double): string;
+    function FormatArray(const Value: TValue): string;
+    function FormatInterface(const Value: TValue): string;
+    function TryFormatList<T>(const Value: TValue; out Text: string): Boolean;
+    function TryFormatDictionary<TKey, TEntry>(const Value: TValue; out Text: string): Boolean;
+    function FormatDictionary(const Keys: IList<TValue>; const EntryValues: IList<TValue>): string;
 
   public
     constructor Create;
@@ -99,10 +106,17 @@ const
   );
   FailureDescription = '%s: %s';
   NamedValue = '%s = %s';
+  ValueSeparator = ', ';
+  ListText = '[%s]';
+  DictionaryText = '{%s}';
+  DictionaryEntryText = '%s: %s';
   ArgumentCastFailed = 'Parameter %s of type %s cannot take a generated value of type %s';
+  GeneratorCastFailed = 'Parameter %s of type %s cannot take a value from its generator: %s';
   DateFormat = 'yyyy-mm-dd';
   TimeFormat = 'hh:nn:ss.zzz';
   DateTimeFormat = 'yyyy-mm-dd hh:nn:ss.zzz';
+  DefaultDigits = 15;
+  RoundTripDigits = 17;
 
 function TExampleFailure.Description: string;
 begin
@@ -226,9 +240,20 @@ begin
   Result := TCollections.CreateList<TValue>;
   for var Param in Params do
   begin
-    const Generator = Param.Generator as IValueGenerator;
-    const GeneratedValue = Generator.GenerateValue;
+    const GeneratedValue = GenerateValue(Param);
     Result.Add(GeneratedValue);
+  end;
+end;
+
+function TPropertyTestRunner.GenerateValue(const Param: TParameterInfo): TValue;
+begin
+  const Generator = Param.Generator as IValueGenerator;
+  const ParamTypeName = Param.ParamType.Name;
+  try
+    Result := Generator.GenerateValue;
+  except
+    on E: EInvalidCast do
+      raise EInvalidCast.CreateFmt(GeneratorCastFailed, [Param.ParamName, ParamTypeName, E.Message]);
   end;
 end;
 
@@ -344,27 +369,29 @@ begin
   for var Index := 0 to Values.Count - 1 do
   begin
     const Param = Params[Index];
-    const FormattedValue = FormatValue(Values[Index], Param.ParamType);
+    const ParamTypeHandle = Param.ParamType.Handle;
+    const FormattedValue = FormatValue(Values[Index], ParamTypeHandle);
     Parts[Index] := Format(NamedValue, [Param.ParamName, FormattedValue]);
   end;
 
-  Result := string.Join(', ', Parts);
+  Result := string.Join(ValueSeparator, Parts);
 end;
 
-function TPropertyTestRunner.FormatValue(const Value: TValue; const ValueType: TRttiType): string;
+function TPropertyTestRunner.FormatValue(const Value: TValue; const TypeHandle: PTypeInfo): string;
 begin
   case Value.Kind of
     tkString, tkUString, tkLString, tkWString : Result := QuotedStr(Value.AsString);
-    tkFloat                                   : Result := FormatFloatValue(Value, ValueType);
+    tkFloat                                   : Result := FormatFloatValue(Value, TypeHandle);
+    tkDynArray                                : Result := FormatArray(Value);
+    tkInterface                               : Result := FormatInterface(Value);
   else
     Result := Value.ToString;
   end;
 end;
 
-function TPropertyTestRunner.FormatFloatValue(const Value: TValue; const ValueType: TRttiType): string;
+function TPropertyTestRunner.FormatFloatValue(const Value: TValue; const TypeHandle: PTypeInfo): string;
 begin
   const FloatValue = Value.AsExtended;
-  const TypeHandle = ValueType.Handle;
   const IsDate = (TypeHandle = TypeInfo(TDate));
   const IsTime = (TypeHandle = TypeInfo(TTime));
   const IsDateTime = (TypeHandle = TypeInfo(TDateTime));
@@ -376,7 +403,102 @@ begin
   else if IsDateTime then
     Result := FormatDateTime(DateTimeFormat, FloatValue, TFormatSettings.Invariant)
   else
-    Result := FloatToStr(FloatValue, TFormatSettings.Invariant);
+    Result := FormatNumber(FloatValue);
+end;
+
+function TPropertyTestRunner.FormatNumber(const Number: Double): string;
+begin
+  for var Digits := DefaultDigits to RoundTripDigits do
+  begin
+    Result := FloatToStrF(Number, ffGeneral, Digits, 0, TFormatSettings.Invariant);
+
+    var ReadBack: Double;
+    const IsReadable = TryStrToFloat(Result, ReadBack, TFormatSettings.Invariant);
+    const IsExact = (IsReadable and (ReadBack = Number));
+    if IsExact then
+      Exit;
+  end;
+end;
+
+function TPropertyTestRunner.FormatArray(const Value: TValue): string;
+begin
+  const Parts = TCollections.CreateList<string>;
+  for var Index := 0 to Value.GetArrayLength - 1 do
+  begin
+    const Element = Value.GetArrayElement(Index);
+    const ElementText = FormatValue(Element, Element.TypeInfo);
+    Parts.Add(ElementText);
+  end;
+
+  const ElementsText = string.Join(ValueSeparator, Parts.ToArray);
+  Result := Format(ListText, [ElementsText]);
+end;
+
+function TPropertyTestRunner.FormatInterface(const Value: TValue): string;
+begin
+  if Value.IsEmpty then
+    Exit(Value.ToString);
+
+  const IsFormatted = (TryFormatList<Int64>(Value, Result) or
+                       TryFormatList<string>(Value, Result) or
+                       TryFormatList<Double>(Value, Result) or
+                       TryFormatList<Boolean>(Value, Result) or
+                       TryFormatDictionary<Int64, string>(Value, Result) or
+                       TryFormatDictionary<string, Int64>(Value, Result) or
+                       TryFormatDictionary<string, string>(Value, Result));
+  if not IsFormatted then
+    Result := Value.ToString;
+end;
+
+function TPropertyTestRunner.TryFormatList<T>(const Value: TValue; out Text: string): Boolean;
+begin
+  const IsListOfT = (GetTypeName(Value.TypeInfo) = GetTypeName(TypeInfo(IList<T>)));
+  if not IsListOfT then
+    Exit(False);
+
+  const List = Value.AsType<IList<T>>;
+  const Elements = List.ToArray;
+  const ElementsValue = TValue.From<TArray<T>>(Elements);
+  Text := FormatArray(ElementsValue);
+  Result := True;
+end;
+
+function TPropertyTestRunner.TryFormatDictionary<TKey, TEntry>(const Value: TValue; out Text: string): Boolean;
+begin
+  const IsDictionaryOfKeyAndEntry = (GetTypeName(Value.TypeInfo) = GetTypeName(TypeInfo(IDictionary<TKey, TEntry>)));
+  if not IsDictionaryOfKeyAndEntry then
+    Exit(False);
+
+  const Dictionary = Value.AsType<IDictionary<TKey, TEntry>>;
+  const Keys = TCollections.CreateList<TValue>;
+  const EntryValues = TCollections.CreateList<TValue>;
+  for var Pair in Dictionary do
+  begin
+    const KeyValue = TValue.From<TKey>(Pair.Key);
+    const EntryValue = TValue.From<TEntry>(Pair.Value);
+    Keys.Add(KeyValue);
+    EntryValues.Add(EntryValue);
+  end;
+
+  Text := FormatDictionary(Keys, EntryValues);
+  Result := True;
+end;
+
+function TPropertyTestRunner.FormatDictionary(const Keys: IList<TValue>; const EntryValues: IList<TValue>): string;
+begin
+  const Entries = TCollections.CreateList<string>;
+  for var Index := 0 to Keys.Count - 1 do
+  begin
+    const Key = Keys[Index];
+    const EntryValue = EntryValues[Index];
+    const KeyText = FormatValue(Key, Key.TypeInfo);
+    const EntryValueText = FormatValue(EntryValue, EntryValue.TypeInfo);
+    const EntryText = Format(DictionaryEntryText, [KeyText, EntryValueText]);
+    Entries.Add(EntryText);
+  end;
+
+  const EntriesText = string.Join(ValueSeparator, Entries.ToArray);
+  Result := Format(DictionaryText, [EntriesText]);
 end;
 
 end.

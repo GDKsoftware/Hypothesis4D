@@ -49,6 +49,7 @@ const
 resourcestring
   UnsupportedCharSet = 'Unsupported string character set: %d';
   InvalidLengths = 'String length range is invalid: MinLen (%d) must be at least 0 and at most MaxLen (%d)';
+  RegexNeedsPattern = 'TStringCharSet.Regex needs a pattern; create the generator with TStringGenerator.Create(RegexPattern)';
 
 class function TStringGenerator.UrlPattern(const IncludeProtocol: Boolean): string;
 begin
@@ -95,7 +96,7 @@ begin
   case FCharSet of
     TStringCharSet.Email   : Result := TRegexGenerator.Create(EmailPattern);
     TStringCharSet.Url     : Result := TRegexGenerator.Create(UrlWithProtocolPattern);
-    TStringCharSet.Regex   : Result := TRegexGenerator.Create('');
+    TStringCharSet.Regex   : raise EArgumentException.Create(RegexNeedsPattern);
     TStringCharSet.Any,
     TStringCharSet.Alpha,
     TStringCharSet.Numeric,
